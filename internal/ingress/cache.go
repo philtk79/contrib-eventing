@@ -1,0 +1,91 @@
+/*
+Copyright The Platform Mesh Authors.
+SPDX-License-Identifier: Apache-2.0
+*/
+
+package ingress
+
+import (
+	"context"
+	"crypto/sha256"
+	"sync"
+	"time"
+)
+
+// CachingAuthenticator remembers successful authentications for a short
+// while, so a publisher sending many events does not cost a TokenReview each.
+// Failures are never cached. Only a hash of the token is kept. A token that is
+// revoked stays accepted for at most TTL.
+type CachingAuthenticator struct {
+	next    Authenticator
+	ttl     time.Duration
+	maxSize int
+	now     func() time.Time
+
+	mu      sync.Mutex
+	entries map[[sha256.Size]byte]cacheEntry
+}
+
+type cacheEntry struct {
+	user    string
+	expires time.Time
+}
+
+func NewCachingAuthenticator(next Authenticator, ttl time.Duration, maxSize int) *CachingAuthenticator {
+	return &CachingAuthenticator{
+		next:    next,
+		ttl:     ttl,
+		maxSize: maxSize,
+		now:     time.Now,
+		entries: map[[sha256.Size]byte]cacheEntry{},
+	}
+}
+
+func (c *CachingAuthenticator) Authenticate(ctx context.Context, token string) (string, error) {
+	key := sha256.Sum256([]byte(token))
+
+	c.mu.Lock()
+	e, ok := c.entries[key]
+	if ok && c.now().Before(e.expires) {
+		c.mu.Unlock()
+		return e.user, nil
+	}
+	c.mu.Unlock()
+
+	// Not holding the lock here: concurrent misses for the same token may
+	// review it twice, which is cheaper than serialising all reviews.
+	user, err := c.next.Authenticate(ctx, token)
+	if err != nil {
+		return "", err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= c.maxSize {
+		c.evict(now)
+	}
+	c.entries[key] = cacheEntry{user: user, expires: now.Add(c.ttl)}
+	return user, nil
+}
+
+// evict drops all expired entries; if none were expired it drops the one that
+// would expire first. Callers hold c.mu.
+func (c *CachingAuthenticator) evict(now time.Time) {
+	var oldest [sha256.Size]byte
+	var oldestExpires time.Time
+	removed := false
+	for k, e := range c.entries {
+		if !now.Before(e.expires) {
+			delete(c.entries, k)
+			removed = true
+			continue
+		}
+		if oldestExpires.IsZero() || e.expires.Before(oldestExpires) {
+			oldest, oldestExpires = k, e.expires
+		}
+	}
+	if !removed && !oldestExpires.IsZero() {
+		delete(c.entries, oldest)
+	}
+}

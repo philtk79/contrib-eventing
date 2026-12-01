@@ -47,6 +47,9 @@ func runIngress(_ *cobra.Command, _ []string) { // coverage-ignore
 	if err != nil {
 		log.Fatal().Err(err).Msg("unable to load in-cluster config")
 	}
+	// The client only creates TokenReviews, one per cache miss. The default
+	// 5 QPS would cap the ingress at about five cache misses a second.
+	restCfg.QPS, restCfg.Burst = 50, 100
 	kube, err := ctrlruntimeclient.New(restCfg, ctrlruntimeclient.Options{Scheme: clientgoscheme.Scheme})
 	if err != nil {
 		log.Fatal().Err(err).Msg("unable to create client")
@@ -55,7 +58,8 @@ func runIngress(_ *cobra.Command, _ []string) { // coverage-ignore
 	pub := &publish.Publisher{Client: &http.Client{Timeout: 10 * time.Second}}
 	broker := fmt.Sprintf("%s/%s/%s", cfg.BrokerIngress, cfg.BrokerNamespace, knative.BrokerName)
 	h := &ingress.Handler{
-		Auth:       &ingress.TokenReviewer{Kube: kube, Audience: cfg.Audience},
+		// Publishers reuse their tokens, so most events skip the TokenReview.
+		Auth:       ingress.NewCachingAuthenticator(&ingress.TokenReviewer{Kube: kube, Audience: cfg.Audience}, time.Minute, 1000),
 		Publishers: cfg.Publishers,
 		Log:        log,
 		Forward: func(ctx context.Context, e cloudevents.Event) error {
