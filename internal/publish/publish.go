@@ -27,6 +27,18 @@ type Publisher struct {
 	TokenFile string
 }
 
+// StatusError is the error of a receiver that did not accept the event.
+type StatusError struct {
+	URL     string
+	Code    int
+	Status  string
+	Message string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("POST %s: %s: %s", e.URL, e.Status, e.Message)
+}
+
 func (p *Publisher) Publish(ctx context.Context, url string, e cloudevents.Event) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
 	if err != nil {
@@ -49,7 +61,7 @@ func (p *Publisher) Publish(ctx context.Context, url string, e cloudevents.Event
 	defer resp.Body.Close() //nolint:errcheck
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return fmt.Errorf("POST %s: %s: %s", url, resp.Status, strings.TrimSpace(string(msg)))
+		return &StatusError{URL: url, Code: resp.StatusCode, Status: resp.Status, Message: strings.TrimSpace(string(msg))}
 	}
 	return nil
 }
