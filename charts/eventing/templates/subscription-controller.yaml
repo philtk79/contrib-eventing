@@ -41,6 +41,13 @@ spec:
             - --kcp-kubeconfig=/kcp/{{ .Values.kcp.kubeconfigKey }}
             - --apiexport-endpointslice={{ .Values.kcp.apiExportEndpointSlice }}
             - --allowed-sink-hosts={{ join "," .Values.allowedSinkHosts }}
+            - --ingress-url={{ include "eventing.ingressURL" . }}
+            {{- if .Values.core.kubeconfigSecret }}
+            # Tells provider workspaces from the others, for EventPublishers.
+            - --core-kubeconfig=/core/kubeconfig
+            {{- else }}
+            - --core-kubeconfig=
+            {{- end }}
           env:
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
@@ -48,6 +55,11 @@ spec:
             httpGet: {path: /readyz, port: 8090}
           volumeMounts:
             - {name: kcp, mountPath: /kcp, readOnly: true}
+            {{- if .Values.core.kubeconfigSecret }}
+            # The whole Secret, because the kubeconfig reads the rotating token
+            # from the file next to it.
+            - {name: core, mountPath: /core, readOnly: true}
+            {{- end }}
           securityContext:
             {{- include "eventing.containerSecurityContext" . | nindent 12 }}
           {{- with .Values.resources }}
@@ -57,3 +69,7 @@ spec:
       volumes:
         - name: kcp
           secret: {secretName: {{ .Values.kcp.kubeconfigSecret }}}
+        {{- if .Values.core.kubeconfigSecret }}
+        - name: core
+          secret: {secretName: {{ .Values.core.kubeconfigSecret }}}
+        {{- end }}

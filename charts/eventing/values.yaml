@@ -14,8 +14,10 @@ kcp:
   apiExportEndpointSlice: eventing.platform-mesh.io
 
 # The extraProviderConnections Secret for core.platform-mesh.io in
-# root:platform-mesh-system. The OpenFGA adapter reads account paths with it.
-# Empty: events have no accountPath.
+# root:platform-mesh-system. The OpenFGA adapter reads account paths with it;
+# the subscription controller and the ingress see with it which workspaces are
+# providers and which orgs bound their exports.
+# Empty: events have no accountPath, and providers can't publish.
 core:
   kubeconfigSecret: contrib-eventing-core
 

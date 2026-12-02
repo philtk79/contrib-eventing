@@ -29,17 +29,36 @@ spec:
             - ingress
             - --publishers={{ join "," $publishers }}
             - --broker-ingress={{ .Values.knative.brokerIngress }}
+            {{- if .Values.core.kubeconfigSecret }}
+            # Providers publish at /providers/<cluster>/<name>: their
+            # EventPublishers come from eventing's workspace, the bindings of
+            # their exports from the core export.
+            - --kcp-kubeconfig=/kcp/{{ .Values.kcp.kubeconfigKey }}
+            - --core-kubeconfig=/core/kubeconfig
+            {{- end }}
           env:
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
           ports:
             - containerPort: 8080
+          {{- if .Values.core.kubeconfigSecret }}
+          volumeMounts:
+            - {name: kcp, mountPath: /kcp, readOnly: true}
+            - {name: core, mountPath: /core, readOnly: true}
+          {{- end }}
           securityContext:
             {{- include "eventing.containerSecurityContext" . | nindent 12 }}
           {{- with .Values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+      {{- if .Values.core.kubeconfigSecret }}
+      volumes:
+        - name: kcp
+          secret: {secretName: {{ .Values.kcp.kubeconfigSecret }}}
+        - name: core
+          secret: {secretName: {{ .Values.core.kubeconfigSecret }}}
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service

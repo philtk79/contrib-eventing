@@ -22,6 +22,18 @@ type SubscriptionControllerConfig struct {
 	BrokerNamespace string
 	// AllowedSinkHosts are the hosts sinks may point at. Empty allows none.
 	AllowedSinkHosts []string
+
+	// ProvidersEndpointSlice is the APIExportEndpointSlice EventPublishers are
+	// watched through, in the same workspace as APIExportEndpointSlice.
+	ProvidersEndpointSlice string
+	// CoreKubeconfig reaches the workspace of the core.platform-mesh.io export,
+	// to see which workspaces are providers. Empty turns the handling of
+	// EventPublishers off.
+	CoreKubeconfig    string
+	CoreEndpointSlice string
+	// IngressURL is where providers post; it goes into the status of their
+	// EventPublishers.
+	IngressURL string
 }
 
 func NewSubscriptionControllerConfig() SubscriptionControllerConfig {
@@ -29,6 +41,10 @@ func NewSubscriptionControllerConfig() SubscriptionControllerConfig {
 		KCPKubeconfig:          "/kcp/kubeconfig",
 		APIExportEndpointSlice: "eventing.platform-mesh.io",
 		BrokerNamespace:        os.Getenv("POD_NAMESPACE"),
+
+		ProvidersEndpointSlice: "providers.eventing.platform-mesh.io",
+		CoreEndpointSlice:      "core.platform-mesh.io",
+		IngressURL:             "http://eventing-ingress.platform-mesh-system.svc.cluster.local",
 	}
 }
 
@@ -37,6 +53,10 @@ func (c *SubscriptionControllerConfig) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&c.APIExportEndpointSlice, "apiexport-endpointslice", c.APIExportEndpointSlice, "APIExportEndpointSlice to watch Subscriptions through")
 	fs.StringVar(&c.BrokerNamespace, "broker-namespace", c.BrokerNamespace, "namespace of the Knative Broker and Triggers (default from POD_NAMESPACE)")
 	fs.StringSliceVar(&c.AllowedSinkHosts, "allowed-sink-hosts", c.AllowedSinkHosts, "hosts sinks and dead letter sinks may point at, exact or *.suffix; empty allows none")
+	fs.StringVar(&c.ProvidersEndpointSlice, "providers-endpointslice", c.ProvidersEndpointSlice, "APIExportEndpointSlice to watch EventPublishers through")
+	fs.StringVar(&c.CoreKubeconfig, "core-kubeconfig", c.CoreKubeconfig, "kubeconfig for the workspace of the core.platform-mesh.io export, to see which workspaces are providers; empty turns EventPublishers off")
+	fs.StringVar(&c.CoreEndpointSlice, "core-endpointslice", c.CoreEndpointSlice, "APIExportEndpointSlice of the core export")
+	fs.StringVar(&c.IngressURL, "ingress-url", c.IngressURL, "where providers post events, for the status of their EventPublishers")
 }
 
 type KCPSetupConfig struct {
@@ -168,6 +188,15 @@ type IngressConfig struct {
 	BrokerIngress string
 	// BrokerNamespace holds the Knative Broker.
 	BrokerNamespace string
+
+	// Providers publish at /providers/<cluster>/<name>. The ingress reads their
+	// EventPublishers through ProvidersEndpointSlice in the workspace of
+	// KCPKubeconfig, and the bindings of their exports through CoreEndpointSlice
+	// in the workspace of CoreKubeconfig. Without both, /providers/ is off.
+	KCPKubeconfig          string
+	ProvidersEndpointSlice string
+	CoreKubeconfig         string
+	CoreEndpointSlice      string
 }
 
 func NewIngressConfig() IngressConfig {
@@ -176,6 +205,9 @@ func NewIngressConfig() IngressConfig {
 		Audience:        "contrib-eventing",
 		BrokerIngress:   "http://broker-ingress.knative-eventing.svc.cluster.local",
 		BrokerNamespace: os.Getenv("POD_NAMESPACE"),
+
+		ProvidersEndpointSlice: "providers.eventing.platform-mesh.io",
+		CoreEndpointSlice:      "core.platform-mesh.io",
 	}
 }
 
@@ -185,4 +217,8 @@ func (c *IngressConfig) AddFlags(fs *pflag.FlagSet) {
 	fs.StringSliceVar(&c.Publishers, "publishers", c.Publishers, "users that may publish for any org")
 	fs.StringVar(&c.BrokerIngress, "broker-ingress", c.BrokerIngress, "Knative broker ingress")
 	fs.StringVar(&c.BrokerNamespace, "broker-namespace", c.BrokerNamespace, "namespace of the Knative Broker (default from POD_NAMESPACE)")
+	fs.StringVar(&c.KCPKubeconfig, "kcp-kubeconfig", c.KCPKubeconfig, "kubeconfig for the provider workspace in kcp, to read EventPublishers; empty turns /providers/ off")
+	fs.StringVar(&c.ProvidersEndpointSlice, "providers-endpointslice", c.ProvidersEndpointSlice, "APIExportEndpointSlice to read EventPublishers through")
+	fs.StringVar(&c.CoreKubeconfig, "core-kubeconfig", c.CoreKubeconfig, "kubeconfig for the workspace of the core.platform-mesh.io export, to read the bindings of providers' exports; empty turns /providers/ off")
+	fs.StringVar(&c.CoreEndpointSlice, "core-endpointslice", c.CoreEndpointSlice, "APIExportEndpointSlice of the core export")
 }

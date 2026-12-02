@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	providersv1alpha1 "github.com/platform-mesh/contrib-eventing/api/providers/v1alpha1"
 	"github.com/platform-mesh/contrib-eventing/api/v1alpha1"
 	"github.com/platform-mesh/contrib-eventing/internal/config"
 	"github.com/platform-mesh/contrib-eventing/internal/controller/subscription"
@@ -51,6 +52,7 @@ func runSubscriptionController(_ *cobra.Command, _ []string) { // coverage-ignor
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
+	utilruntime.Must(providersv1alpha1.AddToScheme(scheme))
 	// The apiexport provider reads the APIExportEndpointSlice with this scheme.
 	utilruntime.Must(kcpapisv1alpha1.AddToScheme(scheme))
 
@@ -105,6 +107,8 @@ func runSubscriptionController(_ *cobra.Command, _ []string) { // coverage-ignor
 	if err := r.SetupWithManager(mgr); err != nil {
 		log.Fatal().Err(err).Msg("unable to create controller")
 	}
+
+	startPublisher(ctx, subscriptionControllerCfg, kcpCfg, localCfg, scheme)
 
 	log.Info().Msg("starting manager")
 	if err := mgr.Start(ctx); err != nil {
