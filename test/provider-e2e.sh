@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# End-to-end check of providers publishing their own events, against an
+# installation made by SAMPLE_PROVIDER=1 hack/install.sh. Leaves the
+# installation as it found it.
+source "$(dirname "$0")/../hack/lib.sh"
+source "$ROOT/hack/steps/00-preflight.sh" >/dev/null
+
+failed=0
+pass() { printf '  ok    %s\n' "$*"; }
+fail() { printf '  FAIL  %s\n' "$*"; failed=1; }
+
+SAMPLE=sample-provider
+EXPORT=sample.provider.example.io
+TYPE=io.example.sample.ping.v1alpha1
+sub=sample-pings-to-event-display
+EVENTING_WS=$(eventing_workspace)
+SAMPLE_CLUSTER=$(provider_cluster "$SAMPLE")
+SAMPLE_WS=$(provider_workspace "$SAMPLE")
+admin() { kcp "$EVENTING_WS" "$@"; }
+provider() { kcp "$SAMPLE_WS" "$@"; }
+org() { kcp "root:orgs:$ORG" "$@"; }
+INGRESS_URL=http://eventing-ingress.$NS.svc.cluster.local
+SOURCE=platform-mesh.io/providers/$SAMPLE_CLUSTER/$EXPORT
+sink_logs() { kind_kubectl -n eventing-demo-sink logs deploy/event-display --tail=-1; }
+# within <seconds> <command...>: like wait_for, but reports instead of exiting.
+within() {
+  local timeout=$1 start=$SECONDS
+  shift
+  until "$@" >/dev/null 2>&1; do
+    ((SECONDS - start < timeout)) || return 1
+    sleep 1
+  done
+}
+
+bind_sample() {
+  org apply -f - >/dev/null <<EOT
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIBinding
+metadata: {name: $EXPORT}
+spec: {reference: {export: {path: $SAMPLE_WS, name: $EXPORT}}}
+EOT
+}
+
+# The sample provider's /emit, through a port-forward.
+pf_log=$(mktemp)
+# kubectl directly, not the kind_kubectl function, so $! is the kubectl process.
+kubectl --context "$KUBE_CONTEXT" -n "$NS" port-forward "svc/$SAMPLE" :80 >"$pf_log" &
+pf=$!
+cleanup() {
+  kill "$pf" 2>/dev/null || true
+  rm -f "$pf_log"
+  admin delete subscription "$sub" --ignore-not-found --timeout=60s >/dev/null 2>&1 || true
+  bind_sample >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+pf_port() { sed -n 's/^Forwarding from 127.0.0.1:\([0-9]*\).*/\1/p' "$pf_log" | grep .; }
+wait_for "the port-forward" 30 pf_port
+PF=$(pf_port)
+# emit <org> [query]: the status code the sample provider got from the ingress.
+emit() { curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$PF/emit?org=$1${2:+&$2}"; }
+# emit_id <org> [query]: the id of an accepted event.
+emit_id() { curl -sf -m 10 -X POST "http://127.0.0.1:$PF/emit?org=$1${2:+&$2}"; }
+
+# post <url> <token> <type>: posts an event to the ingress from a pod.
+post() {
+  # The pod's output is sometimes lost when it ends quickly, so try again.
+  local code
+  for _ in 1 2 3 4 5; do
+    code=$(post_once "$@")
+    [[ -n $code ]] && break
+  done
+  echo "$code"
+}
+post_once() {
+  local pod="e2e-probe-$RANDOM"
+  kind_kubectl -n default run "$pod" --restart=Never --image=curlimages/curl:8.5.0 --command --     curl -s -m 5 -o /dev/null -w 'HTTPCODE=%{http_code}
+' -X POST "$1" -H "Ce-Id: forged" -H "Ce-Specversion: 1.0"     -H "Ce-Type: $3" -H "Ce-Source: forged" -H "Ce-Pmorg: $ORG" -H "Content-Type: application/json"     ${2:+-H "Authorization: Bearer $2"} -d '{}' >/dev/null 2>&1 || true
+  for _ in $(seq 30); do
+    [[ $(kind_kubectl -n default get pod "$pod" -o jsonpath='{.status.phase}' 2>/dev/null) == Succeeded ]] && break
+    sleep 1
+  done
+  kind_kubectl -n default logs "$pod" 2>/dev/null | grep -o 'HTTPCODE=[0-9]*' | head -1 | cut -d= -f2 || true
+  kind_kubectl -n default delete pod "$pod" --wait=false >/dev/null 2>&1 || true
+}
+
+log "The provider is set up"
+admin get clusterrolebinding "eventing-providers-bind-$SAMPLE_CLUSTER" >/dev/null 2>&1 &&
+  pass "the provider workspace may bind the providers export" || fail "no grant for $SAMPLE_CLUSTER"
+publisher=eventpublisher.providers.eventing.platform-mesh.io
+url=$(provider get "$publisher" sample -o jsonpath='{.status.url}')
+[[ $(provider get "$publisher" sample -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}') == True ]] &&
+  pass "EventPublisher Ready" || fail "EventPublisher not Ready"
+[[ $url == "$INGRESS_URL/providers/$SAMPLE_CLUSTER/sample" ]] && pass "status.url is $url" || fail "status.url: $url"
+[[ $(org get apibinding "$EXPORT" -o jsonpath='{.status.phase}') == Bound ]] &&
+  pass "$ORG bound $EXPORT" || fail "$ORG has not bound $EXPORT"
+
+log "A platform admin gets the provider's events"
+admin apply -f - >/dev/null <<EOT
+apiVersion: eventing.platform-mesh.io/v1alpha1
+kind: Subscription
+metadata: {name: $sub}
+spec:
+  filter: {types: [$TYPE]}
+  sink: {uri: "http://event-display.eventing-demo-sink.svc.cluster.local"}
+  delivery: {retry: 3}
+EOT
+sub_ready() { [[ $(admin get subscription "$sub" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}') == True ]]; }
+wait_for "the Subscription to be Ready" 120 sub_ready
+sleep 5
+id=$(emit_id "$ORG") && pass "202 for $ORG" || fail "emit for $ORG failed"
+at_sink() { sink_logs | grep -q "id: $1"; }
+wait_for "the event at the sink" 60 at_sink "$id"
+event=$(sink_logs | grep -B6 -A10 "id: $id")
+grep -q "pmorg: $ORG" <<<"$event" && pass "pmorg" || fail "pmorg missing"
+grep -q "source: $SOURCE" <<<"$event" && pass "source is set by the ingress" || fail "source: $(grep source: <<<"$event")"
+
+log "The ingress sets the source"
+id=$(emit_id "$ORG" "source=forged") || id=none
+wait_for "the event at the sink" 60 at_sink "$id"
+event=$(sink_logs | grep -B6 -A10 "id: $id")
+grep -q "source: $SOURCE" <<<"$event" && ! grep -q "source: forged" <<<"$event" &&
+  pass "a source the provider chose is overwritten" || fail "source: $(grep source: <<<"$event")"
+
+log "What the ingress refuses"
+code=$(emit "$ORG" "type=io.example.sample.undeclared.v1alpha1")
+[[ $code == 403 ]] && pass "undeclared type: 403" || fail "undeclared type: $code"
+code=$(emit "$ORG" "type=io.platform-mesh.iam.user.created.v1alpha1")
+[[ $code == 403 ]] && pass "reserved type: 403" || fail "reserved type: $code"
+code=$(emit not-bound-org)
+[[ $code == 403 ]] && pass "org that did not bind the export: 403" || fail "org without binding: $code"
+code=$(post "$url" "$(kind_kubectl -n default create token default --audience contrib-eventing)" "$TYPE")
+[[ $code == 403 ]] && pass "ServiceAccount that is not declared: 403" || fail "undeclared ServiceAccount: $code"
+code=$(post "$url" "" "$TYPE")
+[[ $code == 401 ]] && pass "no token: 401" || fail "no token: $code"
+sa_token=$(kind_kubectl -n "$NS" create token "$SAMPLE" --audience contrib-eventing)
+code=$(post "$INGRESS_URL" "$sa_token" "$TYPE")
+[[ $code == 403 ]] && pass "provider token at the adapters path: 403" || fail "provider at /: $code"
+code=$(post "$INGRESS_URL/providers/$SAMPLE_CLUSTER/other" "$sa_token" "$TYPE")
+[[ $code == 403 ]] && pass "undeclared EventPublisher name: 403" || fail "other name: $code"
+
+log "Only the platform can let a workspace bind the providers export"
+bind_providers() {
+  org --as "$DEMO_USER" apply -f - 2>&1 <<EOT
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIBinding
+metadata: {name: providers.eventing.platform-mesh.io}
+spec: {reference: {export: {path: $EVENTING_WS, name: providers.eventing.platform-mesh.io}}}
+EOT
+}
+if out=$(bind_providers); then
+  fail "the org owner bound the providers export"
+  org delete apibinding providers.eventing.platform-mesh.io --ignore-not-found --wait=false >/dev/null 2>&1 || true
+else
+  grep -qi 'forbidden\|permission\|not allowed' <<<"$out" && pass "refused: ${out##*: }" || fail "refused for another reason: $out"
+fi
+
+log "Unbinding the export stops the events, binding it again restarts them"
+org delete apibinding "$EXPORT" --timeout=60s >/dev/null
+refused() { [[ $(emit "$ORG") == 403 ]]; }
+within 30 refused && pass "403 after the org unbound" || fail "not 403 after the unbind: $(emit "$ORG")"
+bind_sample
+accepted() { [[ $(emit "$ORG") == 202 ]]; }
+within 60 accepted && pass "202 after the org bound again" || fail "not 202 after the bind: $(emit "$ORG")"
+
+log "Many events in a row"
+start=$SECONDS bad=0
+for _ in $(seq 200); do
+  [[ $(emit "$ORG") == 202 ]] || bad=$((bad + 1))
+done
+took=$((SECONDS - start))
+((bad == 0)) && ((took < 10)) && pass "200 events, all 202, in ${took}s" || fail "$bad of 200 were not 202, took ${took}s"
+
+log "The adapters still publish at /"
+code=$(post "$INGRESS_URL" "" "$TYPE")
+[[ $code == 401 ]] && pass "/ without token: 401" || fail "/ without token: $code"
+granted() { sink_logs | grep -c "type: io.platform-mesh.iam.membership.granted" || true; }
+# Only if the platform admin's membership Subscription is there.
+if admin get subscription memberships-to-event-display >/dev/null 2>&1; then
+  before=$(granted)
+  "$ROOT/hack/add-member.sh" "$DEMO_USER" member >/dev/null
+  more_granted() { (($(granted) > before)); }
+  within 60 more_granted && pass "a membership event arrives" || fail "no membership event"
+  "$ROOT/hack/add-member.sh" --remove "$DEMO_USER" member >/dev/null
+fi
+
+if ((failed)); then
+  echo "provider e2e failed"
+  exit 1
+fi
+echo "provider e2e passed"

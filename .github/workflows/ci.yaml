@@ -104,9 +104,10 @@ jobs:
           node_image: kindest/node:v1.35.1
           config: test/kind.yaml
       - run: test/platform-mesh.sh
-      - run: hack/install.sh
+      - run: SAMPLE_PROVIDER=1 hack/install.sh
       - run: test/e2e.sh
-      - run: test/install-check.sh --uninstall
+      - run: test/provider-e2e.sh
+      - run: SAMPLE_PROVIDER=1 test/install-check.sh --uninstall
       - name: Collect cluster state
         if: failure()
         run: |
