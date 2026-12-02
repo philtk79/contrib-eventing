@@ -4,8 +4,9 @@ SPDX-License-Identifier: Apache-2.0
 */
 
 // Package kcpsetup puts the eventing API into the provider workspace: the
-// APIResourceSchema, the APIExport and an APIBinding of the export in the same
-// workspace, so platform admins can create Subscriptions there.
+// APIResourceSchemas, the two APIExports and an APIBinding of the eventing
+// export in the same workspace, so platform admins can create Subscriptions
+// there. Providers bind the other export, to declare what they publish.
 package kcpsetup
 
 import (
@@ -15,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"time"
 
 	provider "github.com/platform-mesh/contrib-eventing/config/kcp/provider"
@@ -27,11 +29,19 @@ import (
 )
 
 const (
+	// ExportName is the export with Subscription. Only this workspace binds it.
 	ExportName = "eventing.platform-mesh.io"
-	FieldOwner = "eventing-kcp-setup"
+	// ProvidersExportName is the export with EventPublisher, for provider
+	// workspaces. Nobody binds it in this workspace.
+	ProvidersExportName = "providers.eventing.platform-mesh.io"
+	FieldOwner          = "eventing-kcp-setup"
 )
 
-// Objects returns what Apply applies, in order: the schemas, the export, the binding.
+// exportNames are the exports the manifests must have, and Apply waits for.
+var exportNames = []string{ExportName, ProvidersExportName}
+
+// Objects returns what Apply applies, in order: the schemas, the exports, the
+// binding of ExportName.
 func Objects() ([]*unstructured.Unstructured, error) {
 	files, err := fs.Glob(provider.Manifests, "*.yaml")
 	if err != nil {
@@ -58,10 +68,10 @@ func Objects() ([]*unstructured.Unstructured, error) {
 			}
 		}
 	}
-	if len(exports) != 1 || exports[0].GetName() != ExportName {
-		return nil, fmt.Errorf("want exactly the APIExport %s in the manifests", ExportName)
+	if err := checkExports(exports); err != nil {
+		return nil, err
 	}
-	if err := checkSchemas(exports[0], schemas); err != nil {
+	if err := checkSchemas(exports, schemas); err != nil {
 		return nil, err
 	}
 
@@ -77,23 +87,46 @@ func Objects() ([]*unstructured.Unstructured, error) {
 	return append(append(schemas, exports...), binding), nil
 }
 
-// checkSchemas makes sure the export names only schemas that are applied with it.
-func checkSchemas(export *unstructured.Unstructured, schemas []*unstructured.Unstructured) error {
+// checkExports makes sure the manifests have exactly the exports we know.
+func checkExports(exports []*unstructured.Unstructured) error {
+	got := make([]string, 0, len(exports))
+	for _, e := range exports {
+		got = append(got, e.GetName())
+	}
+	slices.Sort(got)
+	want := slices.Sorted(slices.Values(exportNames))
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("want exactly the APIExports %v in the manifests, have %v", want, got)
+	}
+	return nil
+}
+
+// checkSchemas makes sure the exports name only schemas that are applied with
+// them, and every schema is exported.
+func checkSchemas(exports, schemas []*unstructured.Unstructured) error {
 	have := map[string]bool{}
 	for _, s := range schemas {
-		have[s.GetName()] = true
+		have[s.GetName()] = false
 	}
-	resources, _, err := unstructured.NestedSlice(export.Object, "spec", "resources")
-	if err != nil {
-		return err
+	for _, export := range exports {
+		resources, _, err := unstructured.NestedSlice(export.Object, "spec", "resources")
+		if err != nil {
+			return err
+		}
+		if len(resources) == 0 {
+			return fmt.Errorf("the APIExport %s has no resources", export.GetName())
+		}
+		for _, r := range resources {
+			name, _, _ := unstructured.NestedString(r.(map[string]any), "schema")
+			if _, ok := have[name]; !ok {
+				return fmt.Errorf("the APIExport %s names schema %q, which is not in the manifests", export.GetName(), name)
+			}
+			have[name] = true
+		}
 	}
-	if len(resources) == 0 {
-		return errors.New("the APIExport has no resources")
-	}
-	for _, r := range resources {
-		name, _, _ := unstructured.NestedString(r.(map[string]any), "schema")
-		if !have[name] {
-			return fmt.Errorf("the APIExport names schema %q, which is not in the manifests", name)
+	for name, exported := range have {
+		if !exported {
+			return fmt.Errorf("schema %q is in no APIExport", name)
 		}
 	}
 	return nil
@@ -117,8 +150,8 @@ func decode(data []byte) ([]*unstructured.Unstructured, error) {
 }
 
 // Apply server-side applies the objects, then waits until the binding is Ready
-// and kcp has created the export's endpoint slice, which the controller watches
-// through. Schemas are immutable: applying one with a known name but a
+// and kcp has created the exports' endpoint slices, which the controllers
+// watch through. Schemas are immutable: applying one with a known name but a
 // different spec fails.
 func Apply(ctx context.Context, c ctrlruntimeclient.Client, objs []*unstructured.Unstructured, poll time.Duration) error {
 	for _, o := range objs {
@@ -144,18 +177,20 @@ func Apply(ctx context.Context, c ctrlruntimeclient.Client, objs []*unstructured
 		return fmt.Errorf("%s: %w", reason, err)
 	}
 
-	err = wait.PollUntilContextCancel(ctx, poll, true, func(ctx context.Context) (bool, error) {
-		s := &unstructured.Unstructured{}
-		s.SetAPIVersion("apis.kcp.io/v1alpha1")
-		s.SetKind("APIExportEndpointSlice")
-		err := c.Get(ctx, ctrlruntimeclient.ObjectKey{Name: ExportName}, s)
-		if apierrors.IsNotFound(err) {
-			return false, nil
+	for _, name := range exportNames {
+		err = wait.PollUntilContextCancel(ctx, poll, true, func(ctx context.Context) (bool, error) {
+			s := &unstructured.Unstructured{}
+			s.SetAPIVersion("apis.kcp.io/v1alpha1")
+			s.SetKind("APIExportEndpointSlice")
+			err := c.Get(ctx, ctrlruntimeclient.ObjectKey{Name: name}, s)
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return err == nil, err
+		})
+		if err != nil {
+			return fmt.Errorf("APIExportEndpointSlice %s: %w", name, err)
 		}
-		return err == nil, err
-	})
-	if err != nil {
-		return fmt.Errorf("APIExportEndpointSlice %s: %w", ExportName, err)
 	}
 	return nil
 }

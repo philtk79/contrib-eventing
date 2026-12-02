@@ -1,0 +1,15 @@
+# The export providers bind to declare the events they publish. It has no
+# Subscription, so a provider that binds it can't subscribe for any org. The
+# controller lets exactly the provider workspaces bind it, see
+# internal/controller/publisher. There is no APIExportPolicy.
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIExport
+metadata:
+  name: providers.eventing.platform-mesh.io
+spec:
+  resources:
+    - group: providers.eventing.platform-mesh.io
+      name: eventpublishers
+      schema: v261202-3df1f35.eventpublishers.providers.eventing.platform-mesh.io
+      storage:
+        crd: {}

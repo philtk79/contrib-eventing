@@ -7,6 +7,7 @@ package kcpsetup
 
 import (
 	"context"
+	slices "slices"
 	"testing"
 	"time"
 
@@ -28,29 +29,57 @@ func TestObjects(t *testing.T) {
 	for _, o := range objs {
 		kinds = append(kinds, o.GetKind())
 	}
-	assert.Equal(t, []string{"APIResourceSchema", "APIExport", "APIBinding"}, kinds)
+	assert.Equal(t, []string{"APIResourceSchema", "APIResourceSchema", "APIExport", "APIExport", "APIBinding"}, kinds)
+
+	var exports []string
+	for _, o := range objs {
+		if o.GetKind() == "APIExport" {
+			exports = append(exports, o.GetName())
+		}
+	}
+	assert.ElementsMatch(t, []string{ExportName, ProvidersExportName}, exports)
 
 	binding := objs[len(objs)-1]
-	assert.Equal(t, ExportName, binding.GetName())
+	assert.Equal(t, ExportName, binding.GetName(), "only the eventing export is bound here, providers bind the other")
 	ref, _, _ := unstructured.NestedMap(binding.Object, "spec", "reference", "export")
 	assert.Equal(t, map[string]any{"name": ExportName}, ref, "no path, so the export of the binding's own workspace")
 }
 
 func TestCheckSchemas(t *testing.T) {
-	export := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
-		"resources": []any{map[string]any{"schema": "v1.subscriptions.eventing.platform-mesh.io"}},
-	}}}
-	schema := &unstructured.Unstructured{}
-	schema.SetName("v1.subscriptions.eventing.platform-mesh.io")
-	assert.NoError(t, checkSchemas(export, []*unstructured.Unstructured{schema}))
+	export := func(name, schema string) *unstructured.Unstructured {
+		e := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
+			"resources": []any{map[string]any{"schema": schema}},
+		}}}
+		e.SetName(name)
+		return e
+	}
+	schema := func(name string) *unstructured.Unstructured {
+		s := &unstructured.Unstructured{}
+		s.SetName(name)
+		return s
+	}
+	exports := []*unstructured.Unstructured{export("a", "v1.a"), export("b", "v1.b")}
 
-	schema.SetName("v0.subscriptions.eventing.platform-mesh.io")
-	assert.ErrorContains(t, checkSchemas(export, []*unstructured.Unstructured{schema}), `names schema "v1.subscriptions`)
+	assert.NoError(t, checkSchemas(exports, []*unstructured.Unstructured{schema("v1.a"), schema("v1.b")}))
+	assert.ErrorContains(t, checkSchemas(exports, []*unstructured.Unstructured{schema("v1.a"), schema("v0.b")}), `APIExport b names schema "v1.b"`)
+	assert.ErrorContains(t, checkSchemas(exports, []*unstructured.Unstructured{schema("v1.a"), schema("v1.b"), schema("v1.c")}), `schema "v1.c" is in no APIExport`)
+	assert.ErrorContains(t, checkSchemas([]*unstructured.Unstructured{export("a", "v1.a")}, nil), `APIExport a names schema "v1.a"`)
+}
+
+func TestCheckExports(t *testing.T) {
+	export := func(name string) *unstructured.Unstructured {
+		e := &unstructured.Unstructured{}
+		e.SetName(name)
+		return e
+	}
+	assert.NoError(t, checkExports([]*unstructured.Unstructured{export(ProvidersExportName), export(ExportName)}))
+	assert.Error(t, checkExports([]*unstructured.Unstructured{export(ExportName)}))
+	assert.Error(t, checkExports([]*unstructured.Unstructured{export(ExportName), export(ProvidersExportName), export("third")}))
 }
 
 // fakeKCP stands in for kcp: it takes every apply and sets the binding's
 // status the way kcp would.
-func fakeKCP(t *testing.T, bindingStatus map[string]any, slice bool) ctrlruntimeclient.Client {
+func fakeKCP(t *testing.T, bindingStatus map[string]any, present ...string) ctrlruntimeclient.Client {
 	t.Helper()
 	applied := map[string]bool{}
 	return fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
@@ -66,7 +95,7 @@ func fakeKCP(t *testing.T, bindingStatus map[string]any, slice bool) ctrlruntime
 				u.Object["status"] = bindingStatus
 				return nil
 			case "APIExportEndpointSlice":
-				if slice {
+				if slices.Contains(present, key.Name) {
 					return nil
 				}
 			}
@@ -80,7 +109,7 @@ func TestApply(t *testing.T) {
 	require.NoError(t, err)
 	ready := map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
 
-	require.NoError(t, Apply(context.Background(), fakeKCP(t, ready, true), objs, time.Millisecond))
+	require.NoError(t, Apply(context.Background(), fakeKCP(t, ready, ExportName, ProvidersExportName), objs, time.Millisecond))
 }
 
 func TestApplyNotReady(t *testing.T) {
@@ -92,7 +121,7 @@ func TestApplyNotReady(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	err = Apply(ctx, fakeKCP(t, notReady, true), objs, time.Millisecond)
+	err = Apply(ctx, fakeKCP(t, notReady, ExportName, ProvidersExportName), objs, time.Millisecond)
 	assert.ErrorContains(t, err, "APIBinding eventing.platform-mesh.io not Ready: APIExportNotFound: no export")
 }
 
@@ -103,5 +132,15 @@ func TestApplyNoEndpointSlice(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	assert.ErrorContains(t, Apply(ctx, fakeKCP(t, ready, false), objs, time.Millisecond), "APIExportEndpointSlice eventing.platform-mesh.io")
+	assert.ErrorContains(t, Apply(ctx, fakeKCP(t, ready), objs, time.Millisecond), "APIExportEndpointSlice eventing.platform-mesh.io")
+}
+
+func TestApplyNoProvidersEndpointSlice(t *testing.T) {
+	objs, err := Objects()
+	require.NoError(t, err)
+	ready := map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	assert.ErrorContains(t, Apply(ctx, fakeKCP(t, ready, ExportName), objs, time.Millisecond), "APIExportEndpointSlice providers.eventing.platform-mesh.io")
 }
