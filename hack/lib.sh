@@ -94,14 +94,37 @@ wait_for() {
   done
 }
 
-# The provider workspace the platform-mesh-operator created for the
-# ManagedProvider, root:providers:eventing-<id>. Read from the logical cluster
-# in the provider kubeconfig.
-eventing_workspace() {
-  local server cluster
-  server=$(kind_kubectl -n "$NS" get secret "$PROVIDER-provider-kubeconfig" -o jsonpath='{.data.kubeconfig}' |
-    base64 -d | jq -Rrs 'capture("server: *(?<s>\\S+)").s') || die "no Secret $NS/$PROVIDER-provider-kubeconfig"
-  cluster=${server##*/clusters/}
-  kcp "$cluster" get logicalcluster cluster -o jsonpath='{.metadata.annotations.kcp\.io/path}'
+# provider_cluster <ManagedProvider>: the logical cluster of the provider
+# workspace the platform-mesh-operator created for it, read from the server in
+# the provider kubeconfig.
+provider_cluster() {
+  local server
+  server=$(kind_kubectl -n "$NS" get secret "$1-provider-kubeconfig" -o jsonpath='{.data.kubeconfig}' |
+    base64 -d | jq -Rrs 'capture("server: *(?<s>\\S+)").s') || die "no Secret $NS/$1-provider-kubeconfig"
+  echo "${server##*/clusters/}"
 }
 
+# provider_workspace <ManagedProvider>: its path, root:providers:<name>-<id>.
+provider_workspace() {
+  kcp "$(provider_cluster "$1")" get logicalcluster cluster -o jsonpath='{.metadata.annotations.kcp\.io/path}'
+}
+
+eventing_workspace() { provider_workspace "$PROVIDER"; }
+
+# release_bindings <workspace> <export name...>: deletes our bindings of those
+# exports and removes the finalizer pm-openfga-operator puts on every APIBinding
+# and never removes in a workspace without AccountInfo. Without that a provider
+# workspace can't be deleted. Remove this when Platform Mesh does it
+# itself.
+release_bindings() {
+  local ws=$1 name finalizers
+  shift
+  for name in "$@"; do
+    # Deleting first, so the operator doesn't put the finalizer back.
+    kcp "$ws" delete apibinding "$name" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    finalizers=$(kcp "$ws" get apibinding "$name" --ignore-not-found -o json |
+      jq -c '(.metadata.finalizers // []) - ["core.platform-mesh.io/apibinding-finalizer"]') || continue
+    [[ -n $finalizers ]] || continue
+    kcp "$ws" patch apibinding "$name" --type merge -p "{\"metadata\":{\"finalizers\":$finalizers}}" >/dev/null || true
+  done
+}

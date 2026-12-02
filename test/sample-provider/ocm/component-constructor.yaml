@@ -1,0 +1,22 @@
+# The OCM component of the sample provider, built by hack/ocm-component.sh with
+# CHART_DIR=test/sample-provider/chart OCM_DIR=test/sample-provider/ocm.
+components:
+  - name: github.com/platform-mesh/contrib-eventing-sample-provider
+    version: {{ .VERSION }}
+    provider:
+      name: platform-mesh
+    resources:
+      - name: chart
+        type: helmChart
+        version: {{ .VERSION }}
+        input:
+          type: helm
+          path: ../charts/chart
+          version: {{ .VERSION }}
+      - name: image
+        type: ociImage
+        relation: local
+        version: {{ .VERSION }}
+        access:
+          type: ociArtifact
+          imageReference: {{ .IMAGE }}

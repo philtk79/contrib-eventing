@@ -36,30 +36,42 @@ fi
 COMPONENT=github.com/platform-mesh/contrib-eventing
 # The image hack/steps/50-image.sh pushed, as the cluster sees it.
 IMAGE_PUSHED=$REGISTRY:5000/${IMAGE_TAGGED##*/}@$IMAGE_DIGEST
+
+# component_version <ManagedProvider> <content hash>: the version of the
+# component that is deployed, if it is for this content, else a new one.
+component_version() {
+  local current
+  current=$(kind_kubectl -n "$NS" get managedprovider "$1" --ignore-not-found -o json |
+    jq -r '.spec.runtimeDeployments[0].ocm.version // empty')
+  if [[ $current == *".h$2" ]]; then echo "$current"; else echo "0.0.0-dev.$(date +%s).h$2"; fi
+}
+
+# push_component <component> <version> <chart dir> <ocm dir>: builds the
+# component and puts it into the registry. Each build packs the chart anew, a
+# new digest Flux would roll out, so an existing version is left alone.
+push_component() {
+  local component=$1 version=$2 tmp
+  if curl -sf -o /dev/null -H 'Accept: application/vnd.oci.image.manifest.v1+json'     "http://localhost:$REGISTRY_PORT/v2/ocm/component-descriptors/$component/manifests/$version"; then
+    log "Component $version is already in $REGISTRY"
+    return
+  fi
+  log "Pushing component $component $version to $REGISTRY"
+  tmp=$(mktemp -d)
+  PATH=$ocm_dir:$PATH CHART_DIR=$3 OCM_DIR=$4 "$ROOT/hack/ocm-component.sh" "$version" "$IMAGE_PUSHED" "$tmp/ctf" >/dev/null
+  # From the kind network: the chart's global access names the registry the
+  # way the ocm-controller reaches it.
+  chmod -R a+rX "$tmp"
+  docker run --rm --network kind -v "$tmp/ctf:/ctf:ro" "$OCM_CLI_IMAGE"     transfer ctf --overwrite /ctf "http://$REGISTRY:5000/ocm" >/dev/null ||
+    die "ocm transfer to $REGISTRY:5000 failed"
+  rm -r "$tmp"
+}
+
 content_hash=$({
   cd "$ROOT" && find charts/eventing ocm hack/ocm-component.sh -type f -print0 | sort -z | xargs -0 sha256sum
   echo "$IMAGE_PUSHED"
 } | sha256sum | cut -c1-12)
-COMPONENT_VERSION=$(kind_kubectl -n "$NS" get managedprovider "$PROVIDER" --ignore-not-found -o json |
-  jq -r '.spec.runtimeDeployments[0].ocm.version // empty')
-[[ $COMPONENT_VERSION == *".h$content_hash" ]] || COMPONENT_VERSION=0.0.0-dev.$(date +%s).h$content_hash
-# Each build packs the chart anew, a new digest Flux would roll out, so an
-# existing version is left alone.
-if curl -sf -o /dev/null -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-  "http://localhost:$REGISTRY_PORT/v2/ocm/component-descriptors/$COMPONENT/manifests/$COMPONENT_VERSION"; then
-  log "Component $COMPONENT_VERSION is already in $REGISTRY"
-else
-  log "Pushing component $COMPONENT_VERSION to $REGISTRY"
-  tmp=$(mktemp -d)
-  PATH=$ocm_dir:$PATH "$ROOT/hack/ocm-component.sh" "$COMPONENT_VERSION" "$IMAGE_PUSHED" "$tmp/ctf" >/dev/null
-  # From the kind network: the chart's global access names the registry the
-  # way the ocm-controller reaches it.
-  chmod -R a+rX "$tmp"
-  docker run --rm --network kind -v "$tmp/ctf:/ctf:ro" "$OCM_CLI_IMAGE" \
-    transfer ctf --overwrite /ctf "http://$REGISTRY:5000/ocm" >/dev/null ||
-    die "ocm transfer to $REGISTRY:5000 failed"
-  rm -r "$tmp"
-fi
+COMPONENT_VERSION=$(component_version "$PROVIDER" "$content_hash")
+push_component "$COMPONENT" "$COMPONENT_VERSION" charts/eventing ocm
 
 # kcp hands out virtual workspace URLs with the public host names. In the kind
 # install from the Platform Mesh guide they are *.localhost, so inside the

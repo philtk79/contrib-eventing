@@ -1,0 +1,19 @@
+image:
+  repository: ghcr.io/platform-mesh/contrib-eventing
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# The provider kubeconfig the platform-mesh-operator copies next to the
+# ManagedProvider (<name>-provider-kubeconfig), admin in the provider's own
+# workspace.
+kubeconfigSecret: sample-provider-provider-kubeconfig
+
+# The workspace eventing's providers export is in.
+eventingExportPath: root:platform-mesh-system:eventing
+
+# Must be the audience the eventing ingress checks.
+audience: contrib-eventing
+
+# kcp hands out virtual workspace URLs with the public host names; see the
+# eventing chart.
+hostAliases: []
