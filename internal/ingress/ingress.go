@@ -32,9 +32,13 @@ type Authenticator interface {
 
 type Handler struct {
 	Auth Authenticator
-	// Publishers may send events for any org. For now these are the platform's
-	// own adapters; providers publishing for their orgs come later.
+	// Publishers may send events for any org, to /. These are the platform's
+	// own adapters. Providers publish at /providers/<cluster>/<name> instead,
+	// see Providers.
 	Publishers []string
+	// Providers is what the ingress needs to accept provider events. Without
+	// it /providers/ answers 404.
+	Providers *Providers
 	// Forward hands an accepted event to the broker.
 	Forward func(ctx context.Context, e cloudevents.Event) error
 	Log     *logger.Logger
@@ -45,15 +49,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "only POST", http.StatusMethodNotAllowed)
 		return
 	}
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || token == "" {
-		http.Error(w, "missing bearer token", http.StatusUnauthorized)
+	provider, isProvider := strings.CutPrefix(r.URL.Path, providersPath)
+	if isProvider && h.Providers == nil {
+		http.NotFound(w, r)
 		return
 	}
-	sender, err := h.Auth.Authenticate(r.Context(), token)
-	if err != nil {
-		h.Log.Info().Err(err).Msg("rejected unauthenticated request")
-		http.Error(w, "invalid token", http.StatusUnauthorized)
+	sender, ok := h.authenticate(w, r)
+	if !ok {
+		return
+	}
+	if isProvider {
+		h.serveProvider(w, r, sender, provider)
 		return
 	}
 	if !slices.Contains(h.Publishers, sender) {
@@ -80,6 +86,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.Log.Info().Str("sender", sender).Str("org", org).Str("type", e.Type()).Str("id", e.ID()).Msg("forwarded")
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// authenticate answers the request itself if the sender has no valid token.
+func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (string, bool) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || token == "" {
+		http.Error(w, "missing bearer token", http.StatusUnauthorized)
+		return "", false
+	}
+	sender, err := h.Auth.Authenticate(r.Context(), token)
+	if err != nil {
+		h.Log.Info().Err(err).Msg("rejected unauthenticated request")
+		http.Error(w, "invalid token", http.StatusUnauthorized)
+		return "", false
+	}
+	return sender, true
 }
 
 // TokenReviewer authenticates Kubernetes ServiceAccount tokens that were
