@@ -27,6 +27,18 @@ if kind_kubectl -n "$NS" get secret "$PROVIDER-provider-kubeconfig" >/dev/null 2
   fi
 fi
 
+# The sample provider binds eventing's providers export, so it goes first.
+if kind_kubectl -n "$NS" get secret "sample-provider-provider-kubeconfig" >/dev/null 2>&1 ||
+  kind_kubectl -n "$NS" get managedprovider sample-provider >/dev/null 2>&1; then
+  log "Removing the sample provider"
+  if kind_kubectl -n "$NS" get secret "sample-provider-provider-kubeconfig" >/dev/null 2>&1; then
+    sample_ws=$(provider_workspace sample-provider)
+    kcp "root:orgs:$ORG" delete apibinding sample.provider.example.io --ignore-not-found --timeout=60s >/dev/null 2>&1 || true
+    release_bindings "$sample_ws" providers.eventing.platform-mesh.io
+  fi
+  kind_kubectl -n "$NS" delete managedprovider sample-provider --ignore-not-found --timeout=300s >/dev/null
+fi
+
 # Undo exactly what hack/steps/45-keycloak-reader.sh changed.
 log "Reverting the Keycloak stopgap"
 stopgap=$(kind_kubectl -n "$NS" get configmap eventing-keycloak-reader-stopgap -o json 2>/dev/null || true)
@@ -55,6 +67,7 @@ login_uuid=$(keycloak GET "/admin/realms/$ORG/clients?clientId=contrib-eventing-
 # The operator uninstalls the chart and deletes the provider workspace with the
 # eventing API and the provider kubeconfig.
 log "Removing ManagedProvider $PROVIDER"
+[[ -z ${ws:-} ]] || release_bindings "$ws" eventing.platform-mesh.io
 kind_kubectl -n "$NS" delete managedprovider "$PROVIDER" --ignore-not-found --timeout=300s >/dev/null
 # What the components created themselves. The chart keeps its NetworkPolicies,
 # so they go only once the Broker is gone and nothing can reach it unchecked.

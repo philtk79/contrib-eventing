@@ -21,7 +21,7 @@ fail() { printf '  FAIL  %s\n' "$*"; failed=1; }
 namespaces=(eventing-demo-sink knative-eventing nats-io)
 # Eventing shares its namespace with the platform, so only its own objects there.
 own_configmaps=(eventing-openfga-adapter-state eventing-keycloak-adapter-state eventing-keycloak-reader-stopgap)
-own_secrets=(contrib-eventing-core "$PROVIDER-provider-kubeconfig")
+own_secrets=(contrib-eventing-core "$PROVIDER-provider-kubeconfig" sample-provider-provider-kubeconfig)
 
 objects() {
   jq -S --arg ns "$1" '.items[] | select(.metadata.name != "kube-root-ca.crt") |
@@ -48,6 +48,20 @@ state() {
   kcp "$(eventing_workspace)" get subscriptions -o json | jq -S '.items[] | {name: .metadata.name, generation: .metadata.generation, spec}'
   kind_kubectl -n nats-io exec nats-0 -- wget -qO- 'http://localhost:8222/jsz?consumers=true' |
     jq -c '.account_details[].stream_detail[] | {name, consumers: [.consumer_detail[].name] | sort}'
+  # The sample provider is there with SAMPLE_PROVIDER=1.
+  if [[ ${SAMPLE_PROVIDER:-} == 1 ]]; then
+    kind_kubectl -n "$NS" get managedprovider sample-provider -o json | jq -S '{generation: .metadata.generation, spec}'
+    kind_kubectl -n "$NS" get helmrelease sample-provider -o json | jq -S '{generation: .metadata.generation, history: [.status.history[]? | {version, chartVersion, digest}]}'
+    kind_kubectl -n "$NS" get deploy,service,serviceaccount sample-provider -o json | objects "$NS"
+    kind_kubectl -n "$NS" get pods -l app.kubernetes.io/name=sample-provider -o json |
+      jq -c '.items[] | {pod: .metadata.name, restarts: [.status.containerStatuses[]?.restartCount]}'
+    kcp "$(provider_workspace sample-provider)" get eventpublishers.providers.eventing.platform-mesh.io -o json |
+      jq -S '.items[] | {name: .metadata.name, generation: .metadata.generation, spec, url: .status.url}'
+    kcp "root:orgs:$ORG" get apibinding sample.provider.example.io -o json | jq -S '{name: .metadata.name, spec, phase: .status.phase}'
+  fi
+  # One grant per provider workspace: eventing's own, and the sample's.
+  kcp "$(eventing_workspace)" get clusterrolebinding -l app.kubernetes.io/managed-by=eventing-publisher-controller -o json |
+    jq -S '.items[] | {name: .metadata.name, roleRef, subjects}'
   keycloak_state
 }
 
@@ -78,6 +92,9 @@ if $uninstall; then
   stopgap=$(kind_kubectl -n "$NS" get configmap eventing-keycloak-reader-stopgap --ignore-not-found -o json | jq -c '.data // {}')
   stopgap=${stopgap:-"{}"}
   workspace=$(eventing_workspace)
+  sample_workspace=
+  kind_kubectl -n "$NS" get secret sample-provider-provider-kubeconfig >/dev/null 2>&1 &&
+    sample_workspace=$(provider_workspace sample-provider)
   log "Uninstall leaves nothing behind"
   "$ROOT/hack/uninstall.sh" --keep-org >/dev/null 2>&1 || fail "uninstall.sh failed"
   for ns in "${namespaces[@]}"; do
@@ -86,8 +103,17 @@ if $uninstall; then
   left=$(kind_kubectl -n "$NS" get deploy,replicaset,pod,service,configmap,secret,serviceaccount,role,rolebinding,httproute -l app.kubernetes.io/name=eventing -o name)
   [[ -z $left ]] && pass "no chart objects in $NS" || fail "left in $NS: ${left//$'\n'/ }"
   left=$(kind_kubectl -n "$NS" get managedprovider,helmrelease,ocirepository,repositories.delivery.ocm.software,components.delivery.ocm.software,resources.delivery.ocm.software \
-    "$PROVIDER" -o name --ignore-not-found 2>/dev/null)
+    "$PROVIDER" sample-provider -o name --ignore-not-found 2>/dev/null)
   [[ -z $left ]] && pass "ManagedProvider, Flux and OCM objects gone" || fail "left: ${left//$'\n'/ }"
+  left=$(kind_kubectl -n "$NS" get deploy,pod,service,serviceaccount -l app.kubernetes.io/name=sample-provider -o name)
+  [[ -z $left ]] && pass "no sample provider objects in $NS" || fail "left in $NS: ${left//$'
+'/ }"
+  if [[ -n $sample_workspace ]]; then
+    kcp root:providers get workspace "${sample_workspace##*:}" >/dev/null 2>&1 &&
+      fail "workspace $sample_workspace still there" || pass "workspace $sample_workspace gone"
+    kcp "root:orgs:$ORG" get apibinding sample.provider.example.io >/dev/null 2>&1 &&
+      fail "the org's binding of the sample provider is still there" || pass "the org's binding of the sample provider gone"
+  fi
   for cm in "${own_configmaps[@]}"; do
     kind_kubectl -n "$NS" get configmap "$cm" >/dev/null 2>&1 && fail "ConfigMap $cm still there" || pass "ConfigMap $cm gone"
   done
