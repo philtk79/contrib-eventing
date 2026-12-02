@@ -144,6 +144,39 @@ One broker carries the events of all orgs. Every event names its org in `pmorg`,
 
 Org-level and account-level subscriptions are on the [roadmap](roadmap.md).
 
+### Providers publishing
+
+Providers publish through the same ingress, at `/providers/<cluster>/<name>`, where `<cluster>` is the provider's workspace and `<name>` an `EventPublisher` in it. The adapters keep posting to `/`, and each side is refused at the other's path.
+
+```mermaid
+flowchart LR
+  subgraph Prov["provider workspace"]
+    ep[EventPublisher]
+    exp[APIExport]
+  end
+  subgraph Org["org workspace"]
+    bind["APIBinding of the provider's export"]
+    ai[AccountInfo]
+  end
+  subgraph Eventing["eventing workspace"]
+    pexp["providers.eventing.platform-mesh.io"]
+    grant["ClusterRoleBinding per provider workspace"]
+  end
+  prov[Provider] -- "token, event" --> ing[Ingress]
+  ep -. declaration .-> ing
+  bind -. "read through core.platform-mesh.io" .-> ing
+  ai -. same .-> ing
+  ep -. status.url .-> ctrl[Publisher controller]
+  ctrl -. grants bind .-> grant
+  ing -- "checked, source set" --> br[Broker]
+```
+
+- The `EventPublisher` API is in its own export, `providers.eventing.platform-mesh.io`, so that provider workspaces can bind it without being able to create Subscriptions. The publisher controller, in the subscription controller's process, gives exactly the provider workspaces the right to bind it, and sets the `EventPublisher` status. A provider workspace is one with a binding to `providers.platform-mesh.io` from the workspace that also exports `core.platform-mesh.io`.
+- The ingress accepts an event if the sender's ServiceAccount is in the declaration, the type is declared and not `io.platform-mesh.*`, and `pmorg` is an org that bound the provider's APIExport (the org's `AccountInfo` says which workspace is an org). It sets `source` itself. Until its watches have loaded it answers 503.
+- Nothing about the data is checked. See [the contract](contract.md#provider-events).
+
+Details and the reasons: [ADR 0002](adr/0002-provider-publishing.md).
+
 ## How it plugs in
 
 The module does not change Platform Mesh components. It is installed through a `ManagedProvider` in `platform-mesh-system`: the platform-mesh-operator creates its workspace, hands it a kubeconfig for it and installs the chart with Flux into the same namespace. It needs:

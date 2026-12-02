@@ -126,9 +126,12 @@ Moved here from milestone 4
 1. **ADR 0002.** How a provider authenticates to the ingress, how it declares
    the types it publishes, and how the ingress limits it to orgs and accounts
    that bound its APIExport. Merged before the code. Decision 1.
-2. **Declaration API.** A kcp resource in the provider's workspace, in the
-   eventing export, that names the provider and the event types it sends.
-   Its status says whether the provider may publish and why not.
+2. **Declaration API.** A kcp resource in the provider's workspace that names
+   the provider and the event types it sends. Its status says whether the
+   provider may publish and why not. It is in a second export,
+   `providers.eventing.platform-mesh.io`, not in the eventing export as first
+   planned: provider workspaces bind it, and if it were in the eventing export
+   they could create Subscriptions for any org. ADR 0002 has the reasons.
 3. **TokenReview cache in the ingress.** Today the ingress creates a
    TokenReview per event through a client limited to 5 requests/s, which caps
    eventing at about 5 events/s (found in the spike, also true on `main`).

@@ -254,6 +254,18 @@ Attributes are as for login events; `time` is when the role changed.
 - **Same limits as membership.** Org deletion sends no deleted events, and
   nothing from before eventing was installed is sent.
 
+## Provider events
+
+Providers publish their own events, see [publishing from a provider](providers.md). They are CloudEvents like the others, with these differences:
+
+- **`type`** is one the provider declared, in its own namespace. It never starts with `io.platform-mesh.`: those are the platform's.
+- **`source`** is `platform-mesh.io/providers/<cluster>/<apiExport>`, set by the ingress. `<cluster>` is the provider's workspace and `<apiExport>` the APIExport of the provider that declared the type. Whatever the provider sent as `source` is replaced.
+- **`pmorg`** is an org that bound the provider's APIExport.
+- **`pmaccount`**, the account's `accountId` as in the membership events, is reserved for events about an account. The ingress does not accept it from providers yet.
+- **`data`** is the provider's own. The platform does not look at it.
+
+What the platform guarantees about a provider event is the sender, the type, the org and the source. It does not guarantee the data: a provider that puts one org's data into an event labelled with another org has a bug of its own. Subscribers who need to know which provider sent an event use `source`; two providers may use the same type.
+
 ## What subscribers should expect
 
 - **Duplicates.** Delivery is at least once. Drop events whose `id` you have already seen.
