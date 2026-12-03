@@ -37,6 +37,14 @@ func accountInfo(cluster, typ, name string) *unstructured.Unstructured {
 	return u
 }
 
+// accountIn is the AccountInfo of an account workspace in org.
+func accountIn(cluster, name, origin, org string) *unstructured.Unstructured {
+	u := accountInfo(cluster, "account", name)
+	_ = unstructured.SetNestedField(u.Object, origin, "spec", "account", "originClusterId")
+	_ = unstructured.SetNestedField(u.Object, org, "spec", "organization", "name")
+	return u
+}
+
 func TestProviderWorkspaces(t *testing.T) {
 	i := New(core)
 	i.setBinding(apiBinding("prov1", "providers.platform-mesh.io", ProvidersExport, core))
@@ -68,40 +76,40 @@ func TestAllowed(t *testing.T) {
 	i.setAccount(accountInfo("orgB", "org", "globex"))
 	i.setAccount(accountInfo("accA", "account", "team"))
 
-	assert.False(t, i.Allowed("prov1", "export1", "acme"), "no binding yet")
+	assert.False(t, i.Allowed("prov1", "export1", "acme", ""), "no binding yet")
 
 	i.setBinding(apiBinding("orgA", "export1", "export1", "prov1"))
-	assert.True(t, i.Allowed("prov1", "export1", "acme"))
-	assert.False(t, i.Allowed("prov1", "export1", "globex"), "another org")
-	assert.False(t, i.Allowed("prov1", "other", "acme"), "another export")
-	assert.False(t, i.Allowed("prov2", "export1", "acme"), "another provider workspace with the same export name")
+	assert.True(t, i.Allowed("prov1", "export1", "acme", ""))
+	assert.False(t, i.Allowed("prov1", "export1", "globex", ""), "another org")
+	assert.False(t, i.Allowed("prov1", "other", "acme", ""), "another export")
+	assert.False(t, i.Allowed("prov2", "export1", "acme", ""), "another provider workspace with the same export name")
 
-	// A binding in an account workspace doesn't allow its org yet.
+	// A binding in an account workspace doesn't allow the org as a whole.
 	i.setBinding(apiBinding("accA", "export1", "export1", "prov1"))
-	assert.False(t, i.Allowed("prov1", "export1", "team"))
+	assert.False(t, i.Allowed("prov1", "export1", "team", ""))
 
 	// A binding from a workspace without AccountInfo allows nothing.
 	i.setBinding(apiBinding("nowhere", "export1", "export1", "prov1"))
-	assert.False(t, i.Allowed("prov1", "export1", ""))
+	assert.False(t, i.Allowed("prov1", "export1", "", ""))
 
 	// The binding is renamed to point somewhere else: the old pair is gone.
 	i.setBinding(apiBinding("orgA", "export1", "export1", "prov2"))
-	assert.False(t, i.Allowed("prov1", "export1", "acme"))
-	assert.True(t, i.Allowed("prov2", "export1", "acme"))
+	assert.False(t, i.Allowed("prov1", "export1", "acme", ""))
+	assert.True(t, i.Allowed("prov2", "export1", "acme", ""))
 
 	// Unbinding ends the permission, also through a tombstone.
 	i.deleteBinding(toolscache.DeletedFinalStateUnknown{Key: "orgA/export1", Obj: apiBinding("orgA", "export1", "export1", "prov2")})
-	assert.False(t, i.Allowed("prov2", "export1", "acme"))
+	assert.False(t, i.Allowed("prov2", "export1", "acme", ""))
 }
 
 func TestAccountDeleted(t *testing.T) {
 	i := New(core)
 	i.setAccount(accountInfo("orgA", "org", "acme"))
 	i.setBinding(apiBinding("orgA", "export1", "export1", "prov1"))
-	assert.True(t, i.Allowed("prov1", "export1", "acme"))
+	assert.True(t, i.Allowed("prov1", "export1", "acme", ""))
 
 	i.deleteAccount(accountInfo("orgA", "org", "acme"))
-	assert.False(t, i.Allowed("prov1", "export1", "acme"))
+	assert.False(t, i.Allowed("prov1", "export1", "acme", ""))
 }
 
 func TestChanged(t *testing.T) {
@@ -119,4 +127,36 @@ func TestHasSynced(t *testing.T) {
 	assert.False(t, i.HasSynced())
 	i.SetSynced(func() bool { return true })
 	assert.True(t, i.HasSynced())
+}
+
+func TestAllowedAccount(t *testing.T) {
+	i := New(core)
+	i.setAccount(accountInfo("orgA", "org", "acme"))
+	i.setAccount(accountInfo("orgB", "org", "globex"))
+	i.setAccount(accountIn("accA", "team-a", "orgA", "acme"))
+	i.setAccount(accountIn("accB", "team-b", "orgA", "acme"))
+	i.setAccount(accountIn("accG", "team-g", "orgB", "globex"))
+
+	assert.False(t, i.Allowed("prov1", "export1", "acme", "orgA/team-a"), "no binding yet")
+
+	// An account binding allows that account, and nothing else.
+	i.setBinding(apiBinding("accA", "export1", "export1", "prov1"))
+	assert.True(t, i.Allowed("prov1", "export1", "acme", "orgA/team-a"))
+	assert.False(t, i.Allowed("prov1", "export1", "acme", "orgA/team-b"), "another account of the org")
+	assert.False(t, i.Allowed("prov1", "export1", "acme", ""), "the org did not bind")
+	assert.False(t, i.Allowed("prov1", "export1", "globex", "orgA/team-a"), "the account is not in that org")
+	assert.False(t, i.Allowed("prov2", "export1", "acme", "orgA/team-a"), "another provider")
+	assert.False(t, i.Allowed("prov1", "export1", "acme", "orgA/unknown"), "unknown account")
+
+	// An org binding allows the org and all its accounts, and no other org's.
+	i.setBinding(apiBinding("orgA", "export1", "export1", "prov1"))
+	assert.True(t, i.Allowed("prov1", "export1", "acme", ""))
+	assert.True(t, i.Allowed("prov1", "export1", "acme", "orgA/team-b"))
+	assert.False(t, i.Allowed("prov1", "export1", "acme", "orgB/team-g"), "an account of another org")
+	assert.False(t, i.Allowed("prov1", "export1", "globex", "orgB/team-g"))
+
+	// Deleting the account's AccountInfo ends its permission.
+	i.deleteBinding(apiBinding("orgA", "export1", "export1", "prov1"))
+	i.deleteAccount(accountIn("accA", "team-a", "orgA", "acme"))
+	assert.False(t, i.Allowed("prov1", "export1", "acme", "orgA/team-a"))
 }

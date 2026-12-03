@@ -34,7 +34,7 @@ type Declarations interface {
 type Bindings interface {
 	// Allowed reports whether the org bound the APIExport apiExport of the
 	// provider workspace.
-	Allowed(providerCluster, apiExport, org string) bool
+	Allowed(providerCluster, apiExport, org, account string) bool
 	HasSynced() bool
 }
 
@@ -87,12 +87,20 @@ func (h *Handler) serveProvider(w http.ResponseWriter, r *http.Request, sender, 
 		http.Error(w, "missing extension "+contract.OrgExtension, http.StatusBadRequest)
 		return
 	}
-	if _, ok := e.Extensions()[contract.AccountExtension]; ok {
-		http.Error(w, "extension "+contract.AccountExtension+" is not supported yet", http.StatusBadRequest)
-		return
+	account := ""
+	if v, ok := e.Extensions()[contract.AccountExtension]; ok {
+		account, _ = v.(string)
+		if account == "" {
+			http.Error(w, "extension "+contract.AccountExtension+" must be an account id", http.StatusBadRequest)
+			return
+		}
 	}
-	if !h.Providers.Bindings.Allowed(cluster, decl.APIExport, org) {
-		h.Log.Info().Str("sender", sender).Str("cluster", cluster).Str("org", org).Msg("rejected org")
+	if !h.Providers.Bindings.Allowed(cluster, decl.APIExport, org, account) {
+		h.Log.Info().Str("sender", sender).Str("cluster", cluster).Str("org", org).Str("account", account).Msg("rejected org or account")
+		if account != "" {
+			http.Error(w, "account "+account+" of org "+org+" has not bound "+decl.APIExport+", and neither has the org", http.StatusForbidden)
+			return
+		}
 		http.Error(w, "org "+org+" has not bound "+decl.APIExport, http.StatusForbidden)
 		return
 	}

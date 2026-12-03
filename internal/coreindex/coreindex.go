@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/platform-mesh/contrib-eventing/internal/contract"
 	"go.platform-mesh.io/golang-commons/logger"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -60,6 +61,7 @@ type Index struct {
 	bindings    map[string]binding // by cluster/name
 	byExport    map[exportKey]map[string]struct{}
 	accounts    map[string]account // by cluster of the workspace
+	accountIDs  map[string]string  // account id to the cluster of its workspace
 	synced      func() bool
 	changed     chan struct{}
 }
@@ -77,6 +79,10 @@ type exportKey struct{ cluster, name string }
 type account struct {
 	org  bool
 	name string
+	// id is the account id as events carry it: originClusterId/name.
+	id string
+	// orgName is the org the account belongs to: its own name for an org.
+	orgName string
 }
 
 // New returns an Index that is not connected to kcp; Start connects it.
@@ -90,6 +96,7 @@ func (i *Index) init() {
 	i.bindings = map[string]binding{}
 	i.byExport = map[exportKey]map[string]struct{}{}
 	i.accounts = map[string]account{}
+	i.accountIDs = map[string]string{}
 	i.changed = make(chan struct{}, 1)
 	i.synced = func() bool { return false }
 }
@@ -212,14 +219,32 @@ func (i *Index) IsProvider(cluster string) bool {
 	return slices.Contains(i.ProviderWorkspaces(), cluster)
 }
 
-// Allowed reports whether the org bound the APIExport apiExport of the
-// provider workspace providerCluster in its own workspace.
-func (i *Index) Allowed(providerCluster, apiExport, org string) bool {
+// Allowed reports whether an event for org, and for account if it is not empty,
+// may go out for the APIExport apiExport of the provider workspace
+// providerCluster.
+//
+// Without an account the org itself must have bound the export. With one, the
+// account must belong to the org and either the org bound the export, which
+// covers all its accounts, or the account bound it, which covers only that
+// account. A binding in another account of the org covers nothing.
+func (i *Index) Allowed(providerCluster, apiExport, org, accountID string) bool {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
+	accountOrg := ""
+	if accountID != "" {
+		a, ok := i.accounts[i.accountIDs[accountID]]
+		if !ok || a.orgName != org {
+			return false
+		}
+		accountOrg = a.orgName
+	}
 	for key := range i.byExport[exportKey{providerCluster, apiExport}] {
 		a, ok := i.accounts[i.bindings[key].cluster]
-		if ok && a.org && a.name == org {
+		switch {
+		case !ok:
+		case a.org && a.name == org:
+			return true
+		case accountID != "" && !a.org && a.id == accountID && a.orgName == accountOrg:
 			return true
 		}
 	}
@@ -296,11 +321,24 @@ func (i *Index) setAccount(obj any) {
 	cluster := clusterOf(u)
 	typ, _, _ := unstructured.NestedString(u.Object, "spec", "account", "type")
 	name, _, _ := unstructured.NestedString(u.Object, "spec", "account", "name")
+	origin, _, _ := unstructured.NestedString(u.Object, "spec", "account", "originClusterId")
+	orgName, _, _ := unstructured.NestedString(u.Object, "spec", "organization", "name")
 	if cluster == "" || name == "" {
 		return
 	}
+	a := account{org: typ == accountTypeOrg, name: name, orgName: orgName}
+	if a.org {
+		a.orgName = name
+	}
+	if origin != "" {
+		a.id = contract.AccountID(origin, name)
+	}
 	i.mu.Lock()
-	i.accounts[cluster] = account{org: typ == accountTypeOrg, name: name}
+	i.removeAccountLocked(cluster)
+	i.accounts[cluster] = a
+	if a.id != "" {
+		i.accountIDs[a.id] = cluster
+	}
 	i.mu.Unlock()
 	i.notify()
 }
@@ -314,7 +352,14 @@ func (i *Index) deleteAccount(obj any) {
 		return
 	}
 	i.mu.Lock()
-	delete(i.accounts, clusterOf(u))
+	i.removeAccountLocked(clusterOf(u))
 	i.mu.Unlock()
 	i.notify()
+}
+
+func (i *Index) removeAccountLocked(cluster string) {
+	if old, ok := i.accounts[cluster]; ok && i.accountIDs[old.id] == cluster {
+		delete(i.accountIDs, old.id)
+	}
+	delete(i.accounts, cluster)
 }

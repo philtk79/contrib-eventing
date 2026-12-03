@@ -32,12 +32,16 @@ func (f *fakeDeclarations) Get(cluster, name string) (declarations.Declaration, 
 func (f *fakeDeclarations) HasSynced() bool { return f.synced }
 
 type fakeBindings struct {
-	allowed map[string]bool // provider cluster/export/org
+	allowed map[string]bool // provider cluster/export/org[/account]
 	synced  bool
 }
 
-func (f *fakeBindings) Allowed(cluster, export, org string) bool {
-	return f.allowed[cluster+"/"+export+"/"+org]
+func (f *fakeBindings) Allowed(cluster, export, org, account string) bool {
+	key := cluster + "/" + export + "/" + org
+	if account != "" {
+		key += "/" + account
+	}
+	return f.allowed[key]
 }
 func (f *fakeBindings) HasSynced() bool { return f.synced }
 
@@ -66,6 +70,10 @@ func newProviderFixture() *providerFixture {
 			"prov1/sample.example.io/acme":  true,
 			"prov2/other.example.io/globex": true,
 			"prov3/sample.example.io/acme":  true,
+			// An account of globex that bound the export, not the org.
+			"prov1/sample.example.io/globex/c1/team": true,
+			// Acme covers its accounts.
+			"prov1/sample.example.io/acme/c1/other": true,
 		}},
 	}
 	f.h = &Handler{
@@ -136,7 +144,10 @@ func TestProviderPath(t *testing.T) {
 		{"no org", send{"/providers/prov1/pub", "sample", "io.example.ping", "", "", ""}, http.StatusBadRequest},
 		{"org without binding", send{"/providers/prov1/pub", "sample", "io.example.ping", "globex", "", ""}, http.StatusForbidden},
 		{"org of another provider", send{"/providers/prov1/pub", "sample", "io.example.ping", "globex", "", ""}, http.StatusForbidden},
-		{"account not supported yet", send{"/providers/prov1/pub", "sample", "io.example.ping", "acme", "x/y", ""}, http.StatusBadRequest},
+		{"account of an org that bound", send{"/providers/prov1/pub", "sample", "io.example.ping", "acme", "c1/other", ""}, http.StatusAccepted},
+		{"account that bound itself", send{"/providers/prov1/pub", "sample", "io.example.ping", "globex", "c1/team", ""}, http.StatusAccepted},
+		{"unknown account", send{"/providers/prov1/pub", "sample", "io.example.ping", "acme", "c1/nobody", ""}, http.StatusForbidden},
+		{"account of another org", send{"/providers/prov1/pub", "sample", "io.example.ping", "acme", "c1/team", ""}, http.StatusForbidden},
 		{"no name", send{"/providers/prov1", "sample", "io.example.ping", "acme", "", ""}, http.StatusNotFound},
 		{"extra path", send{"/providers/prov1/pub/more", "sample", "io.example.ping", "acme", "", ""}, http.StatusNotFound},
 	} {

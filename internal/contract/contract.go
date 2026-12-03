@@ -32,8 +32,9 @@ const (
 	// OrgExtension carries the org name, so subscribers can filter without
 	// reading the payload.
 	OrgExtension = "pmorg"
-	// AccountExtension will carry the account id of provider events for one
-	// account. The ingress rejects events that have it until then.
+	// AccountExtension carries the account id of provider events that are for
+	// one account, the same value as accountId in the membership events. The
+	// account must belong to pmorg.
 	AccountExtension = "pmaccount"
 )
 
