@@ -170,6 +170,58 @@ done
 took=$((SECONDS - start))
 ((bad == 0)) && ((took < 10)) && pass "200 events, all 202, in ${took}s" || fail "$bad of 200 were not 202, took ${took}s"
 
+log "Events for one account"
+acc_a=e2e-acc-a acc_b=e2e-acc-b
+account_cleanup() {
+  for acc in "$acc_a" "$acc_b"; do
+    kcp "root:orgs:$ORG:$acc" delete apibinding "$EXPORT" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    org delete account.core.platform-mesh.io "$acc" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  done
+}
+trap 'account_cleanup; cleanup' EXIT
+for acc in "$acc_a" "$acc_b"; do
+  org apply --as "$DEMO_USER" -f - >/dev/null <<EOT
+apiVersion: core.platform-mesh.io/v1alpha1
+kind: Account
+metadata: {name: $acc}
+spec: {type: account}
+EOT
+  org wait --for=condition=Ready "account.core.platform-mesh.io/$acc" --timeout=180s >/dev/null
+done
+org_cluster=$(org get accountinfo account -o jsonpath='{.spec.account.generatedClusterId}')
+id_a=$org_cluster/$acc_a
+id_b=$org_cluster/$acc_b
+has_info() { [[ -n $(kcp "root:orgs:$ORG:$1" get accountinfo account -o jsonpath='{.spec.account.name}' 2>/dev/null) ]]; }
+wait_for "the AccountInfos of the accounts" 120 has_info "$acc_a"
+wait_for "the AccountInfos of the accounts" 120 has_info "$acc_b"
+
+# The org bound the export: all its accounts are covered.
+id=$(emit_id "$ORG" "account=$id_a") && pass "202 for an account of the org that bound" || fail "account of the bound org: $(emit "$ORG" "account=$id_a")"
+wait_for "the event at the sink" 60 at_sink "$id"
+grep -q "pmaccount: $id_a" <<<"$(sink_logs | grep -B8 -A10 "id: $id")" && pass "pmaccount arrives at the sink" || fail "pmaccount missing at the sink"
+code=$(emit "$ORG" "account=$org_cluster/nobody")
+[[ $code == 403 ]] && pass "unknown account: 403" || fail "unknown account: $code"
+
+# Only the account bound it: that account, and nothing else.
+org delete apibinding "$EXPORT" --timeout=60s >/dev/null
+kcp "root:orgs:$ORG:$acc_a" apply -f - >/dev/null <<EOT
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIBinding
+metadata: {name: $EXPORT}
+spec: {reference: {export: {path: $SAMPLE_WS, name: $EXPORT}}}
+EOT
+account_a_ok() { [[ $(emit "$ORG" "account=$id_a") == 202 ]]; }
+within 60 account_a_ok && pass "202 for the account that bound" || fail "the account that bound: $(emit "$ORG" "account=$id_a")"
+code=$(emit "$ORG" "account=$id_b")
+[[ $code == 403 ]] && pass "another account of the org: 403" || fail "another account: $code"
+code=$(emit "$ORG")
+[[ $code == 403 ]] && pass "the org without account: 403" || fail "org only: $code"
+code=$(emit not-bound-org "account=$id_a")
+[[ $code == 403 ]] && pass "account with the wrong org: 403" || fail "wrong org: $code"
+kcp "root:orgs:$ORG:$acc_a" delete apibinding "$EXPORT" --timeout=60s >/dev/null
+bind_sample
+within 60 accepted && pass "202 for the org after it bound again" || fail "org rebind: $(emit "$ORG")"
+
 log "The adapters still publish at /"
 code=$(post "$INGRESS_URL" "" "$TYPE")
 [[ $code == 401 ]] && pass "/ without token: 401" || fail "/ without token: $code"

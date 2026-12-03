@@ -63,11 +63,12 @@ func TestRetryReportsLastError(t *testing.T) {
 }
 
 func TestHandler(t *testing.T) {
-	var got struct{ typ, source, org, auth string }
+	var got struct{ typ, source, org, auth, account string }
 	status := http.StatusAccepted
 	ingress := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.typ, got.source = r.Header.Get("Ce-Type"), r.Header.Get("Ce-Source")
 		got.org, got.auth = r.Header.Get("Ce-Pmorg"), r.Header.Get("Authorization")
+		got.account = r.Header.Get("Ce-Pmaccount")
 		w.WriteHeader(status)
 		if status != http.StatusAccepted {
 			_, _ = w.Write([]byte("nope"))
@@ -97,6 +98,10 @@ func TestHandler(t *testing.T) {
 	assert.Equal(t, http.StatusAccepted, rec.Code)
 	assert.Equal(t, EventType, got.typ)
 	assert.Equal(t, "acme", got.org)
+
+	assert.Empty(t, got.account)
+	do(http.MethodPost, "/emit?org=acme&account=c1/team")
+	assert.Equal(t, "c1/team", got.account)
 
 	do(http.MethodPost, "/emit?org=acme&type=io.example.other&source=forged")
 	assert.Equal(t, "io.example.other", got.typ)

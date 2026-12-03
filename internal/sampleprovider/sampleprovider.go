@@ -182,7 +182,7 @@ func CachedURL(f func(context.Context) (string, error), ttl time.Duration) func(
 
 // Handler emits events when asked to:
 //
-//	POST /emit?org=<org>[&type=<type>][&source=<source>]
+//	POST /emit?org=<org>[&account=<account id>][&type=<type>][&source=<source>]
 //
 // It answers with what the ingress answered. type and source exist to show
 // what the ingress does with an undeclared type and a source the provider
@@ -236,6 +236,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e.SetSource(source)
 	e.SetTime(time.Now())
 	e.SetExtension(contract.OrgExtension, org)
+	if account := q.Get("account"); account != "" {
+		e.SetExtension(contract.AccountExtension, account)
+	}
 	if err := e.SetData(cloudevents.ApplicationJSON, map[string]string{"message": "ping for " + org}); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
