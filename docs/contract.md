@@ -261,7 +261,7 @@ Providers publish their own events, see [publishing from a provider](providers.m
 - **`type`** is one the provider declared, in its own namespace. It never starts with `io.platform-mesh.`: those are the platform's.
 - **`source`** is `platform-mesh.io/providers/<cluster>/<apiExport>`, set by the ingress. `<cluster>` is the provider's workspace and `<apiExport>` the APIExport of the provider that declared the type. Whatever the provider sent as `source` is replaced.
 - **`pmorg`** is an org that bound the provider's APIExport.
-- **`pmaccount`**, the account's `accountId` as in the membership events, is reserved for events about an account. The ingress does not accept it from providers yet.
+- **`pmaccount`**, the account's `accountId` as in the membership events, is set by providers on events that are for one account. The ingress checks that the account is in `pmorg` and that the org or the account bound the provider's APIExport.
 - **`data`** is the provider's own. The platform does not look at it.
 
 What the platform guarantees about a provider event is the sender, the type, the org and the source. It does not guarantee the data: a provider that puts one org's data into an event labelled with another org has a bug of its own. Subscribers who need to know which provider sent an event use `source`; two providers may use the same type.

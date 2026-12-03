@@ -15,7 +15,7 @@ For every event a provider sends, the ingress guarantees:
 
 The platform does **not** look at the data. A provider that puts one org's data into an event labelled with another org has a bug of its own, and subscribers of that org get it. Write the data of an event from the org it is labelled with, and nothing else.
 
-Events with `pmaccount` are not accepted yet: the ingress answers 400.
+An event can be for one account of an org: set `pmaccount` to the account's `accountId`, the value the membership events carry. The ingress then needs either a binding of your APIExport by the org, which covers all its accounts, or one by that account itself. A binding in another account of the org does not count. Without `pmaccount` an event needs the org's own binding.
 
 ## What you need
 
@@ -117,17 +117,17 @@ Read the file on every request. `internal/publish` in this repository does, and 
 | Answer | Meaning |
 | --- | --- |
 | 202 | Accepted. Delivery is at least once, like for every event |
-| 400 | The event doesn't parse, `pmorg` is missing, or `pmaccount` is set (not accepted yet) |
+| 400 | The event doesn't parse, `pmorg` is missing, or `pmaccount` is empty |
 | 401 | No token, or the token is not valid for the audience `contrib-eventing` |
-| 403 | The sender is not listed in this declaration, the declaration is not Ready, the type is not declared or is reserved, or the org did not bind your APIExport |
+| 403 | The sender is not listed in this declaration, the declaration is not Ready, the type is not declared or is reserved, or neither the org nor the account bound your APIExport, or the account is unknown or not in `pmorg` |
 | 503 | The ingress has not loaded its state yet. Try again |
 | 5xx | Try again, with a delay |
 
 A 403 for the org changes as soon as the org binds or unbinds your APIExport: in a test that took well under a second.
 
-### 4. Orgs that use your provider bind your APIExport
+### 4. Orgs and accounts that use your provider bind your APIExport
 
-An org gets your events by binding your APIExport, as it does to use your API. Eventing reads these bindings through the `core.platform-mesh.io` export. An org that has not bound it is refused, even if your provider names it in `pmorg`.
+An org, or one of its accounts, gets your events by binding your APIExport, as it does to use your API. Eventing reads these bindings through the `core.platform-mesh.io` export. An org or account that has not bound it is refused, even if your provider names it in `pmorg`.
 
 ## The sample provider
 
@@ -144,6 +144,7 @@ Ask it to send an event for an org:
 ```sh
 kubectl -n platform-mesh-system port-forward svc/sample-provider 8080:80 &
 curl -X POST 'http://localhost:8080/emit?org=eventing-demo'
+curl -X POST 'http://localhost:8080/emit?org=eventing-demo&account=<accountId>'
 ```
 
 `type=` and `source=` change what it sends, to see the ingress refuse a type it hasn't declared or ignore a `source`. A `Subscription` for the type with the sink from `config/samples/event-display.yaml` shows the event arrive with `pmorg` and the `source` the ingress set.
@@ -151,5 +152,4 @@ curl -X POST 'http://localhost:8080/emit?org=eventing-demo'
 ## Limits
 
 - Only providers that run in the platform's runtime cluster can publish. A provider elsewhere needs another way to authenticate, which the design leaves room for.
-- Bindings at account level, and `pmaccount`, are not supported yet.
 - An APIBinding in a provider workspace can't be deleted right now: pm-openfga-operator adds the finalizer `core.platform-mesh.io/apibinding-finalizer` and doesn't remove it in a workspace without AccountInfo. `hack/uninstall.sh` and the e2e remove it from their own bindings.

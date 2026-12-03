@@ -16,7 +16,7 @@ Today only the platform's own adapters publish. The ingress accepts a ServiceAcc
 
 This ADR decides how a provider authenticates, how it declares what it sends, and how the ingress checks both. It settles decision 1 of milestone 6. Decision 7 is already decided: the bindings are read through the core export.
 
-It describes what is built. Binding an export at account level (`pmaccount`) is a follow-up: until it is built, an event with `pmaccount` is rejected (decisions 4, 5 and 6).
+It describes what is built.
 
 ## Decision
 
@@ -79,25 +79,24 @@ It describes what is built. Binding an export at account level (`pmaccount`) is 
 
    An APIBinding counts for a declaration if its `status.apiExportClusterName` is the provider's workspace and its export name is `spec.apiExport`. The AccountInfo of the bound workspace then says what the binding covers:
    - **A binding in an org workspace** (`spec.account.type: org`) allows events for that org, with or without `pmaccount`, and for every account of the org.
-   - **A binding in an account workspace** allows events for that account only. `pmorg` must be the account's org (`spec.organization.name`), and `pmaccount` is required.
+   - **A binding in an account workspace** allows events for that account only. `pmorg` must be the account's org (`spec.organization.name`), and `pmaccount` is required. A binding in another account of the same org allows nothing for this one.
+   - An account the index does not know (no AccountInfo yet, or deleted) is never allowed, even if its org bound the export.
 
    A binding stops counting as soon as it is deleted. A bind and an unbind reached the watch in under half a second in our test.
-
-   Built so far: bindings in org workspaces. A binding in an account workspace does not allow anything yet.
 
 5. **The ingress, at `/providers/<cluster>/<name>`:**
    1. **Declaration.** The `EventPublisher` `<name>` in `<cluster>` must exist, be `Ready`, and list the sender's ServiceAccount. Otherwise the ingress answers 403.
    2. **Type.** `type` must be one of the declared types and must not start with `io.platform-mesh.`. Otherwise 403.
-   3. **Org and account.** `pmorg` is required (400). `pmaccount` is rejected with 400 until account bindings are built. `pmorg` must be allowed by a binding as in 4. Otherwise 403.
+   3. **Org and account.** `pmorg` is required (400). `pmaccount`, if present, must be a non-empty string (400). `pmorg`, and `pmaccount` if present, must be allowed by a binding as in 4. Otherwise 403.
    4. **Source.** The ingress sets `source` to `platform-mesh.io/providers/<cluster>/<apiExport>`. Any `source` the provider sent is replaced.
    5. **Before sync.** Until its watches have synced, the ingress answers 503, so senders retry. A 403 for a provider that is only not known yet would drop its events.
    6. **Declarations that changed.** A declaration whose spec changed since the controller last looked at it (`status.observedGeneration` behind `metadata.generation`) is not accepted. A provider can't widen its types and send them before the controller has checked them.
 
-   Order of the checks: token (401), synced (503), declaration and sender (403), the event parses (400), type (403), `pmorg` (400), `pmaccount` (400), org (403).
+   Order of the checks: token (401), synced (503), declaration and sender (403), the event parses (400), type (403), `pmorg` (400), `pmaccount` (400), org and account (403).
 
    The platform's adapters keep posting to `/` exactly as today. Provider ServiceAccounts are rejected there, and adapter ServiceAccounts are rejected under `/providers/`.
 
-6. **`pmaccount`** is a new optional extension. It holds the account's `accountId` (`<originClusterId>/<name>`), the same value as `data.accountId` in the contract. The contract names it; the ingress rejects it until account bindings are built.
+6. **`pmaccount`** is a new optional extension. It holds the account's `accountId` (`<originClusterId>/<name>`), the same value as `data.accountId` in the contract.
 
 7. **Where the controller runs, and how it finds the core export.**
    - **A second manager in the subscription controller's process.** The subscription controller's manager has exactly one multicluster provider, for the eventing export. The publisher controller watches another export. Making one manager serve two exports would mean changing that setup; a second manager with its own provider and its own leader election lease is a few lines of wiring and leaves the Subscription path as it is. It shares the process, so it has no metrics or probes of its own.
