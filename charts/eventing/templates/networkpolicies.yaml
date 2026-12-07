@@ -70,3 +70,30 @@ spec:
     - from:
         - podSelector:
             matchLabels: {messaging.knative.dev/role: dispatcher}
+---
+# NATS has no authentication, so anyone who reaches it could read every org's
+# events, write events into the stream past our ingress, or delete it. Only the
+# JetStream channel's controller and dispatcher may connect. Shipped with the
+# chart so the protection doesn't depend on an install step.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $prefix }}-nats
+  namespace: {{ .Values.nats.namespace }}
+  labels:
+    {{- include "eventing.labels" (dict "ctx" . "component" "nats") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml .Values.nats.podLabels | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.knative.namespace }}}
+          podSelector:
+            matchLabels: {messaging.knative.dev/channel: nats-jetstream-channel}
+      ports:
+        - {port: {{ .Values.nats.port }}}

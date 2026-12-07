@@ -36,6 +36,8 @@ type Reconciler struct {
 	// AllowedSinkHosts are the hosts sinks may point at: a host name, or
 	// *.suffix for every host below suffix.
 	AllowedSinkHosts []string
+	// AllowPlainHTTPSinks lets sinks use http instead of https.
+	AllowPlainHTTPSinks bool
 }
 
 func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
@@ -81,6 +83,12 @@ func (r *Reconciler) reconcile(ctx context.Context, c ctrlruntimeclient.Client, 
 			return ctrl.Result{}, err
 		}
 		return setStatus(ctx, c, sub, delivery.Status{Reason: "SinkNotAllowed", Message: err.Error()}, 0)
+	}
+	if err := checkSchemes(sub, r.AllowPlainHTTPSinks); err != nil {
+		if err := r.Delivery.Delete(ctx, name); err != nil {
+			return ctrl.Result{}, err
+		}
+		return setStatus(ctx, c, sub, delivery.Status{Reason: "InsecureSink", Message: err.Error()}, 0)
 	}
 
 	status, err := r.Delivery.Ensure(ctx, name, sub)

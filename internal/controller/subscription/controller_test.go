@@ -54,7 +54,7 @@ func workspace(t *testing.T, objs ...ctrlruntimeclient.Object) ctrlruntimeclient
 func subscription() *v1alpha1.Subscription {
 	return &v1alpha1.Subscription{
 		ObjectMeta: metav1.ObjectMeta{Name: "s"},
-		Spec:       v1alpha1.SubscriptionSpec{Sink: v1alpha1.Sink{URI: "http://sink.consumer.svc.cluster.local"}},
+		Spec:       v1alpha1.SubscriptionSpec{Sink: v1alpha1.Sink{URI: "https://sink.consumer.svc.cluster.local"}},
 	}
 }
 
@@ -107,6 +107,46 @@ func TestSinkNotAllowed(t *testing.T) {
 			assert.Equal(t, []string{deliveryName("c1", "s")}, backend.deleted, "an existing Trigger must go")
 		})
 	}
+}
+
+func TestInsecureSink(t *testing.T) {
+	plain := subscription()
+	plain.Spec.Sink.URI = "http://sink.consumer.svc.cluster.local"
+	allowed := []string{"*.consumer.svc.cluster.local"}
+
+	backend := &fakeBackend{}
+	c := workspace(t, plain)
+	r := &Reconciler{Delivery: backend, AllowedSinkHosts: allowed}
+	_, err := r.reconcile(context.Background(), c, "c1", types.NamespacedName{Name: "s"})
+	require.NoError(t, err)
+	got := &v1alpha1.Subscription{}
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: "s"}, got))
+	assert.Equal(t, metav1.ConditionFalse, got.Status.Conditions[0].Status)
+	assert.Equal(t, "InsecureSink", got.Status.Conditions[0].Reason)
+	assert.Empty(t, backend.ensured)
+	assert.Equal(t, []string{deliveryName("c1", "s")}, backend.deleted, "an existing Trigger must go")
+
+	backend = &fakeBackend{}
+	c = workspace(t, plain.DeepCopy())
+	r = &Reconciler{Delivery: backend, AllowedSinkHosts: allowed, AllowPlainHTTPSinks: true}
+	_, err = r.reconcile(context.Background(), c, "c1", types.NamespacedName{Name: "s"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{deliveryName("c1", "s")}, backend.ensured, "allowed when the operator says so")
+}
+
+func TestCheckSchemes(t *testing.T) {
+	sub := func(sink, deadLetters string) *v1alpha1.Subscription {
+		s := &v1alpha1.Subscription{Spec: v1alpha1.SubscriptionSpec{Sink: v1alpha1.Sink{URI: sink}}}
+		if deadLetters != "" {
+			s.Spec.Delivery = &v1alpha1.Delivery{DeadLetterSink: &v1alpha1.Sink{URI: deadLetters}}
+		}
+		return s
+	}
+	assert.NoError(t, checkSchemes(sub("https://a.example", "HTTPS://b.example"), false))
+	assert.Error(t, checkSchemes(sub("http://a.example", ""), false))
+	assert.Error(t, checkSchemes(sub("https://a.example", "http://b.example"), false), "the dead letter sink too")
+	assert.Error(t, checkSchemes(sub("ftp://a.example", ""), true))
+	assert.NoError(t, checkSchemes(sub("http://a.example", "http://b.example"), true))
 }
 
 func TestInvalidDelivery(t *testing.T) {

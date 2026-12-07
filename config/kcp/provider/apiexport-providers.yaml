@@ -10,6 +10,6 @@ spec:
   resources:
     - group: providers.eventing.platform-mesh.io
       name: eventpublishers
-      schema: v261202-3df1f35.eventpublishers.providers.eventing.platform-mesh.io
+      schema: v261204-d12d8d3.eventpublishers.providers.eventing.platform-mesh.io
       storage:
         crd: {}

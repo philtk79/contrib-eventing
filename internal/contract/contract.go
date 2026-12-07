@@ -26,7 +26,8 @@ const (
 	TypeUserDeleted       = "io.platform-mesh.iam.user.deleted.v1alpha1"
 
 	// ReservedTypePrefix is for the platform's own events. Providers can't send
-	// types that start with it.
+	// types that start with it, or with anything that reads like it (see
+	// IsReservedType).
 	ReservedTypePrefix = "io.platform-mesh."
 
 	// OrgExtension carries the org name, so subscribers can filter without
@@ -186,4 +187,24 @@ func newEvent(typ, org, subject, eventID string, at time.Time, data any) (cloude
 func id(parts ...string) string {
 	sum := sha256.Sum256([]byte(strings.Join(parts, "/")))
 	return hex.EncodeToString(sum[:16])
+}
+
+// reservedLetters is ReservedTypePrefix with only its letters and digits.
+const reservedLetters = "ioplatformmesh"
+
+// IsReservedType reports whether a type is, or looks like, one of the
+// platform's own. Besides ReservedTypePrefix it catches look-alikes such as
+// io.platform-mesh-iam.… or io.PlatformMesh.…: case and every character that
+// is not a letter or digit are ignored.
+func IsReservedType(t string) bool {
+	var b strings.Builder
+	for _, r := range strings.ToLower(t) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			if b.Len() == len(reservedLetters) {
+				break
+			}
+		}
+	}
+	return b.String() == reservedLetters
 }

@@ -9,7 +9,7 @@ For every event a provider sends, the ingress guarantees:
 | What | How |
 | --- | --- |
 | Who sent it | The ServiceAccount token is checked with a TokenReview, and the ServiceAccount must be listed in the provider's `EventPublisher` |
-| The type | It is one the provider declared, and never starts with `io.platform-mesh.` |
+| The type | It is one the provider declared, and never starts with `io.platform-mesh.` or a look-alike of it |
 | The org | `pmorg` names an org that bound the provider's APIExport. Without that binding the event is refused |
 | The source | The ingress sets `source` to `platform-mesh.io/providers/<cluster>/<apiExport>`. What the provider sends as `source` is replaced |
 
@@ -59,7 +59,9 @@ spec:
 ```
 
 - `serviceAccounts` are the accounts that may send in your name. Naming someone else's account only lets them send as you.
-- `types` must not start with `io.platform-mesh.`. Name your types under your own domain, as in the example. Types are not owned: if two providers use the same type, subscribers tell them apart by `source`.
+- `types` must not start with `io.platform-mesh.`, nor with anything that reads the same when case, dots and dashes are ignored (`io.platform-mesh-iam.…`, `io.platformmesh.…`). Name your types under your own domain, as in the example.
+- A type belongs to the provider that declared it first, by the creation time of the EventPublisher. A later declaration of the same type in another workspace gets `TypeConflict`, and the ingress refuses that type from it. `types` can't be changed after creation, so an old declaration can't take a type later: for new types, create another EventPublisher.
+- `serviceAccounts` should be in a namespace of your own. ServiceAccounts in namespaces shared with the platform (`kube-system`, `default`, `knative-eventing`, `nats-io`, `flux-system` and the like, configurable) get `ServiceAccountNotAllowed`, because anyone who can create a ServiceAccount there could take the name. **Known gap:** `ManagedProvider` installs every provider into `platform-mesh-system` today, so that namespace is not denied by default, and there another provider's chart could create a ServiceAccount with a name you declared. Platform Mesh has to let providers run in namespaces of their own before eventing can close this.
 - You can have several EventPublishers, for example one per component.
 
 Eventing sets the status:
@@ -76,7 +78,9 @@ status:
 | Reason | Meaning |
 | --- | --- |
 | `Accepted` | The ingress accepts events at `status.url` |
-| `ReservedType` | A type starts with `io.platform-mesh.`; `status.url` is empty |
+| `ReservedType` | A type starts with `io.platform-mesh.` or a look-alike; `status.url` is empty |
+| `TypeConflict` | Another provider declared one of the types first; `status.url` is empty |
+| `ServiceAccountNotAllowed` | A ServiceAccount is in a shared namespace; `status.url` is empty |
 | `NotAProvider` | The workspace is not (any more) a provider workspace; `status.url` is empty |
 
 Post only to `status.url`, and read it regularly. It changes if the ingress's address changes, and it is empty while the declaration isn't accepted. After you change `spec`, the controller has to look at the change before events pass: until `status.observedGeneration` has caught up, the ingress refuses the declaration.

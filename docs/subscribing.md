@@ -33,6 +33,10 @@ The rules that matter:
   The same goes for the dead letter sink. The local install allows
   `*.eventing-demo-sink.svc.cluster.local`. Redirects are followed, so don't
   answer with one unless you mean to pass the events on.
+- It must be `https`, unless the platform operator allowed plain http
+  (`allowPlainHTTPSinks`, `--allow-plain-http-sinks`). Otherwise the
+  Subscription stays `Ready=False` with reason `InsecureSink`. The local install
+  allows http.
 
 ## 2. Create a Subscription
 
@@ -58,6 +62,11 @@ spec:
       - io.platform-mesh.iam.user.created.v1alpha1
       - io.platform-mesh.iam.user.deleted.v1alpha1
     orgs: [acme]   # optional; without it you get all orgs
+    # optional: only events from these senders. The ingress sets source, so it
+    # can't be faked: platform-mesh.io/providers/<cluster>/<apiExport> for a
+    # provider (see its EventPublisher), platform-mesh.io/orgs/<org>/iam for the
+    # platform's own events.
+    # sources: [platform-mesh.io/providers/2r8h73m65zf513hz/backup.example.io]
   sink:
     uri: http://my-consumer.my-namespace.svc.cluster.local
   delivery:

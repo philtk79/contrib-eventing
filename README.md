@@ -63,19 +63,23 @@ Coming from the old install (namespace `contrib-eventing`, workspace
    enforce NetworkPolicies. `hack/steps/10-knative.sh` sets up all of this:
    - Knative Eventing (v1.23) with the channel based broker and its NATS
      JetStream channel.
-   - NATS with JetStream on a volume. NATS has no auth, so lock it down like
-     the NetworkPolicy in [`config/nats/nats.yaml`](config/nats/nats.yaml):
-     only the JetStream channel's controller and dispatcher (pods with
+   - NATS with JetStream on a volume, in `nats-io` (`nats.namespace`). NATS
+     has no auth. The chart adds a NetworkPolicy so that only the JetStream
+     channel's controller and dispatcher (pods with
      `messaging.knative.dev/channel: nats-jetstream-channel` in
-     `knative-eventing`) may connect. Otherwise any pod can write events into
-     the stream past eventing's ingress.
+     `knative-eventing`) may connect; otherwise any pod could write events
+     into the stream past eventing's ingress.
    - [`config-nats`](config/nats/config-nats.yaml), which tells the channel
      where NATS is.
    - [`config-br-default-channel`](config/nats/config-br-default-channel.yaml),
      which makes the JetStream channel the default for new Brokers.
 
-   The chart refuses to install without Knative and the JetStream default
-   channel. It does not check NATS.
+   The chart refuses to install without Knative, the JetStream default
+   channel, the NATS namespace and `config-nats`. Whether the CNI enforces
+   NetworkPolicies can only be seen in a running cluster: after the install,
+   run `helm test <release> -n <namespace>`. Its pod tries to reach the broker
+   ingress, the broker filter and NATS directly, and fails if any of them
+   answers.
 2. **The core connection.** Add the entry in
    [`config/install/core-connection.yaml`](config/install/core-connection.yaml)
    to the `PlatformMesh`'s `spec.kcp.extraProviderConnections`. The OpenFGA
@@ -135,8 +139,9 @@ would get them. To remove eventing completely, in this order:
 2. Delete the `ManagedProvider`.
 3. Delete the Broker and wait until it is gone:
    `kubectl -n platform-mesh-system delete broker default`.
-4. Only then delete the NetworkPolicies:
-   `kubectl -n knative-eventing delete networkpolicy -l app.kubernetes.io/name=eventing,app.kubernetes.io/instance=eventing`.
+4. Only then delete the NetworkPolicies, in `knative-eventing` and `nats-io`:
+   `kubectl -n knative-eventing delete networkpolicy -l app.kubernetes.io/name=eventing,app.kubernetes.io/instance=eventing`,
+   and the same with `-n nats-io`.
 5. What else is left: the adapters' state ConfigMaps
    (`eventing-*-adapter-state`) and the core connection.
 

@@ -59,11 +59,20 @@ func runIngress(_ *cobra.Command, _ []string) { // coverage-ignore
 		log.Fatal().Err(err).Msg("unable to create client")
 	}
 
+	jwksClient, err := rest.HTTPClientFor(restCfg)
+	if err != nil {
+		log.Fatal().Err(err).Msg("unable to create client for the API server's keys")
+	}
+
 	pub := &publish.Publisher{Client: &http.Client{Timeout: 10 * time.Second}}
 	broker := fmt.Sprintf("%s/%s/%s", cfg.BrokerIngress, cfg.BrokerNamespace, knative.BrokerName)
 	h := &ingress.Handler{
 		// Publishers reuse their tokens, so most events skip the TokenReview.
-		Auth:       ingress.NewCachingAuthenticator(&ingress.TokenReviewer{Kube: kube, Audience: cfg.Audience}, time.Minute, 1000),
+		// Tokens that can't be valid are turned away before one, so made-up
+		// tokens can't queue up reviews and slow down everyone else.
+		Auth: ingress.NewCachingAuthenticator(
+			ingress.NewJWTPrecheck(&ingress.TokenReviewer{Kube: kube, Audience: cfg.Audience}, cfg.Audience, ingress.FetchJWKS(jwksClient, restCfg.Host), log),
+			time.Minute, 1000),
 		Publishers: cfg.Publishers,
 		Log:        log,
 		Forward: func(ctx context.Context, e cloudevents.Event) error {
@@ -111,5 +120,5 @@ func startProviders(ctx context.Context, cfg config.IngressConfig) *ingress.Prov
 	if err := index.Start(ctx); err != nil {
 		log.Fatal().Err(err).Msg("unable to watch the core export")
 	}
-	return &ingress.Providers{Declarations: decls, Bindings: index}
+	return &ingress.Providers{Declarations: decls, Bindings: index, DeniedNamespaces: cfg.ProviderDeniedNamespaces}
 }

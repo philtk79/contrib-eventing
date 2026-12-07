@@ -39,10 +39,17 @@ userClaim: email
 # allows none.
 allowedSinkHosts: []
 
+# Lets sinks and dead letter sinks use http. Events carry user ids and names,
+# so leave this off unless the network to the sinks is trusted.
+allowPlainHTTPSinks: false
+
 # Exposes the ingress through the platform's Gateway as
-# eventing.services.<baseDomain>.
+# eventing.services.<baseDomain>, with a ValidatingAdmissionPolicy that keeps
+# other namespaces' routes off that host. Off by default: publishers in the
+# runtime cluster don't need it, and every public path is one more way to
+# reach the ingress.
 httpRoute:
-  enabled: true
+  enabled: false
   baseDomain: ""
   parentRef:
     name: k8sapi-gateway
@@ -52,6 +59,27 @@ httpRoute:
 knative:
   namespace: knative-eventing
   brokerIngress: http://broker-ingress.knative-eventing.svc.cluster.local
+
+# NATS JetStream behind the Knative channel. It has no authentication, so the
+# chart limits who may connect with a NetworkPolicy, and the install fails if
+# the namespace is missing.
+nats:
+  namespace: nats-io
+  podLabels: {app: nats}
+  port: 4222
+
+# Runtime namespaces whose ServiceAccounts can't publish for providers, because
+# they are shared. Empty keeps the built-in list (kube-system, kube-public,
+# kube-node-lease, default, knative-eventing, nats-io, flux-system).
+# platform-mesh-system is shared too, but every ManagedProvider has to run there
+# today, so it is not on the list. Add it once your providers run in
+# namespaces of their own.
+providers:
+  deniedNamespaces: []
+
+# helm test checks that the broker and NATS are closed to other pods.
+tests:
+  image: busybox:1.36
 
 # kcp hands out virtual workspace URLs with the public host names. Where they
 # don't resolve inside the cluster (kind with *.localhost), point them at the

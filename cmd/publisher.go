@@ -13,6 +13,7 @@ import (
 	"github.com/platform-mesh/contrib-eventing/internal/config"
 	"github.com/platform-mesh/contrib-eventing/internal/controller/publisher"
 	"github.com/platform-mesh/contrib-eventing/internal/coreindex"
+	"github.com/platform-mesh/contrib-eventing/internal/declarations"
 	"github.com/platform-mesh/contrib-eventing/internal/kcpsetup"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -49,6 +50,12 @@ func startPublisher(ctx context.Context, cfg config.SubscriptionControllerConfig
 		log.Fatal().Err(err).Msg("unable to watch the core export")
 	}
 
+	// All declarations, to find types another provider declared first.
+	owners := &declarations.Store{Config: kcpCfg, EndpointSlice: cfg.ProvidersEndpointSlice, Log: log}
+	if err := owners.Start(ctx); err != nil {
+		log.Fatal().Err(err).Msg("unable to watch EventPublishers")
+	}
+
 	provider, err := apiexport.New(kcpCfg, cfg.ProvidersEndpointSlice, apiexport.Options{Scheme: scheme})
 	if err != nil {
 		log.Fatal().Err(err).Msg("unable to create apiexport provider for EventPublishers")
@@ -64,7 +71,10 @@ func startPublisher(ctx context.Context, cfg config.SubscriptionControllerConfig
 	if err != nil {
 		log.Fatal().Err(err).Msg("unable to create manager for EventPublishers")
 	}
-	r := &publisher.Reconciler{Manager: mgr, Index: index, IngressURL: cfg.IngressURL}
+	r := &publisher.Reconciler{
+		Manager: mgr, Index: index, Owners: owners, IngressURL: cfg.IngressURL,
+		DeniedNamespaces: cfg.ProviderDeniedNamespaces,
+	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		log.Fatal().Err(err).Msg("unable to create publisher controller")
 	}

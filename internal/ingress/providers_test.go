@@ -9,8 +9,10 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	"github.com/stretchr/testify/assert"
@@ -30,6 +32,23 @@ func (f *fakeDeclarations) Get(cluster, name string) (declarations.Declaration, 
 	return d, ok
 }
 func (f *fakeDeclarations) HasSynced() bool { return f.synced }
+
+// Owner picks the first declaration by Created, then cluster/name, like the
+// real store.
+func (f *fakeDeclarations) Owner(typ string) (string, bool) {
+	owner, ownerKey := "", ""
+	var created time.Time
+	for key, d := range f.byName {
+		if !slices.Contains(d.Types, typ) {
+			continue
+		}
+		if ownerKey == "" || d.Created.Before(created) || (d.Created.Equal(created) && key < ownerKey) {
+			owner, _, _ = strings.Cut(key, "/")
+			ownerKey, created = key, d.Created
+		}
+	}
+	return owner, ownerKey != ""
+}
 
 type fakeBindings struct {
 	allowed map[string]bool // provider cluster/export/org[/account]
@@ -167,6 +186,36 @@ func TestProviderSetsSource(t *testing.T) {
 	require.Len(t, f.forwarded, 1)
 	assert.Equal(t, "platform-mesh.io/providers/prov1/sample.example.io", f.forwarded[0].Source())
 	assert.Equal(t, "acme", f.forwarded[0].Extensions()["pmorg"])
+}
+
+func TestProviderServiceAccountInDeniedNamespace(t *testing.T) {
+	f := newProviderFixture()
+	f.h.Auth.(fakeAuth)["shared"] = "system:serviceaccount:platform-mesh-system:sample"
+	d := f.decls.byName["prov1/pub"]
+	d.ServiceAccounts = append(d.ServiceAccounts, "platform-mesh-system/sample")
+	f.decls.byName["prov1/pub"] = d
+
+	ok := send{"/providers/prov1/pub", "shared", "io.example.ping", "acme", "", ""}
+	assert.Equal(t, http.StatusAccepted, f.do(t, ok).Code, "listed, no denylist")
+
+	f.h.Providers.DeniedNamespaces = []string{"platform-mesh-system"}
+	assert.Equal(t, http.StatusForbidden, f.do(t, ok).Code, "even if the declaration says Ready")
+	assert.Equal(t, http.StatusAccepted, f.do(t, send{"/providers/prov1/pub", "sample", "io.example.ping", "acme", "", ""}).Code)
+}
+
+func TestProviderTypeOfAnotherProvider(t *testing.T) {
+	f := newProviderFixture()
+	// prov4 declares prov1's type later, and even says it is Ready.
+	f.decls.byName["prov4/pub"] = declarations.Declaration{
+		Ready: true, ServiceAccounts: []string{"providers/other"}, APIExport: "copy.example.io",
+		Types: []string{"io.example.ping", "io.copy.own"}, Created: time.Unix(100, 0),
+	}
+	f.bindings.allowed["prov4/copy.example.io/acme"] = true
+
+	assert.Equal(t, http.StatusForbidden, f.do(t, send{"/providers/prov4/pub", "other", "io.example.ping", "acme", "", ""}).Code)
+	assert.Equal(t, http.StatusAccepted, f.do(t, send{"/providers/prov4/pub", "other", "io.copy.own", "acme", "", ""}).Code, "its own type")
+	assert.Equal(t, http.StatusAccepted, f.do(t, send{"/providers/prov1/pub", "sample", "io.example.ping", "acme", "", ""}).Code, "the owner keeps it")
+	require.Len(t, f.forwarded, 2)
 }
 
 func TestProviderSameServiceAccountInTwoDeclarations(t *testing.T) {

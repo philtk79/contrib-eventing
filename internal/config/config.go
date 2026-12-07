@@ -22,6 +22,8 @@ type SubscriptionControllerConfig struct {
 	BrokerNamespace string
 	// AllowedSinkHosts are the hosts sinks may point at. Empty allows none.
 	AllowedSinkHosts []string
+	// AllowPlainHTTPSinks lets sinks use http instead of https.
+	AllowPlainHTTPSinks bool
 
 	// ProvidersEndpointSlice is the APIExportEndpointSlice EventPublishers are
 	// watched through, in the same workspace as APIExportEndpointSlice.
@@ -34,7 +36,22 @@ type SubscriptionControllerConfig struct {
 	// IngressURL is where providers post; it goes into the status of their
 	// EventPublishers.
 	IngressURL string
+	// ProviderDeniedNamespaces are runtime namespaces whose ServiceAccounts
+	// can't publish for providers.
+	ProviderDeniedNamespaces []string
 }
+
+// defaultProviderDeniedNamespaces are shared with the platform: anyone who can
+// create a ServiceAccount there could take a name a provider declared.
+//
+// platform-mesh-system belongs on this list but isn't on it: today every
+// ManagedProvider has to live next to the PlatformMesh in platform-mesh-system
+// (the operator looks the PlatformMesh up in the ManagedProvider's namespace),
+// so every provider's ServiceAccounts are there, and eventing's too. Denying it
+// would stop all providers. Installs whose providers run elsewhere add it with
+// --provider-denied-namespaces. Security test 2026-12-04, finding F4; the fix
+// needs Platform Mesh (issue drafts PM-2, PM-3).
+var defaultProviderDeniedNamespaces = []string{"kube-system", "kube-public", "kube-node-lease", "default", "knative-eventing", "nats-io", "flux-system"}
 
 func NewSubscriptionControllerConfig() SubscriptionControllerConfig {
 	return SubscriptionControllerConfig{
@@ -45,6 +62,8 @@ func NewSubscriptionControllerConfig() SubscriptionControllerConfig {
 		ProvidersEndpointSlice: "providers.eventing.platform-mesh.io",
 		CoreEndpointSlice:      "core.platform-mesh.io",
 		IngressURL:             "http://eventing-ingress.platform-mesh-system.svc.cluster.local",
+
+		ProviderDeniedNamespaces: defaultProviderDeniedNamespaces,
 	}
 }
 
@@ -53,10 +72,12 @@ func (c *SubscriptionControllerConfig) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&c.APIExportEndpointSlice, "apiexport-endpointslice", c.APIExportEndpointSlice, "APIExportEndpointSlice to watch Subscriptions through")
 	fs.StringVar(&c.BrokerNamespace, "broker-namespace", c.BrokerNamespace, "namespace of the Knative Broker and Triggers (default from POD_NAMESPACE)")
 	fs.StringSliceVar(&c.AllowedSinkHosts, "allowed-sink-hosts", c.AllowedSinkHosts, "hosts sinks and dead letter sinks may point at, exact or *.suffix; empty allows none")
+	fs.BoolVar(&c.AllowPlainHTTPSinks, "allow-plain-http-sinks", c.AllowPlainHTTPSinks, "let sinks and dead letter sinks use http instead of https")
 	fs.StringVar(&c.ProvidersEndpointSlice, "providers-endpointslice", c.ProvidersEndpointSlice, "APIExportEndpointSlice to watch EventPublishers through")
 	fs.StringVar(&c.CoreKubeconfig, "core-kubeconfig", c.CoreKubeconfig, "kubeconfig for the workspace of the core.platform-mesh.io export, to see which workspaces are providers; empty turns EventPublishers off")
 	fs.StringVar(&c.CoreEndpointSlice, "core-endpointslice", c.CoreEndpointSlice, "APIExportEndpointSlice of the core export")
 	fs.StringVar(&c.IngressURL, "ingress-url", c.IngressURL, "where providers post events, for the status of their EventPublishers")
+	fs.StringSliceVar(&c.ProviderDeniedNamespaces, "provider-denied-namespaces", c.ProviderDeniedNamespaces, "runtime namespaces whose ServiceAccounts can't publish for providers")
 }
 
 type KCPSetupConfig struct {
@@ -197,6 +218,9 @@ type IngressConfig struct {
 	ProvidersEndpointSlice string
 	CoreKubeconfig         string
 	CoreEndpointSlice      string
+	// ProviderDeniedNamespaces are runtime namespaces whose ServiceAccounts
+	// can't publish for providers.
+	ProviderDeniedNamespaces []string
 }
 
 func NewIngressConfig() IngressConfig {
@@ -208,6 +232,8 @@ func NewIngressConfig() IngressConfig {
 
 		ProvidersEndpointSlice: "providers.eventing.platform-mesh.io",
 		CoreEndpointSlice:      "core.platform-mesh.io",
+
+		ProviderDeniedNamespaces: defaultProviderDeniedNamespaces,
 	}
 }
 
@@ -221,4 +247,5 @@ func (c *IngressConfig) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&c.ProvidersEndpointSlice, "providers-endpointslice", c.ProvidersEndpointSlice, "APIExportEndpointSlice to read EventPublishers through")
 	fs.StringVar(&c.CoreKubeconfig, "core-kubeconfig", c.CoreKubeconfig, "kubeconfig for the workspace of the core.platform-mesh.io export, to read the bindings of providers' exports; empty turns /providers/ off")
 	fs.StringVar(&c.CoreEndpointSlice, "core-endpointslice", c.CoreEndpointSlice, "APIExportEndpointSlice of the core export")
+	fs.StringSliceVar(&c.ProviderDeniedNamespaces, "provider-denied-namespaces", c.ProviderDeniedNamespaces, "runtime namespaces whose ServiceAccounts can't publish for providers")
 }

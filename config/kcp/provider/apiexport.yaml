@@ -9,6 +9,6 @@ spec:
   resources:
     - group: eventing.platform-mesh.io
       name: subscriptions
-      schema: v261104-fed92be.subscriptions.eventing.platform-mesh.io
+      schema: v261204-d12d8d3.subscriptions.eventing.platform-mesh.io
       storage:
         crd: {}

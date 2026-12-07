@@ -27,6 +27,8 @@ const serviceAccountPrefix = "system:serviceaccount:"
 // Declarations are the EventPublishers of all provider workspaces.
 type Declarations interface {
 	Get(cluster, name string) (declarations.Declaration, bool)
+	// Owner returns the workspace that declared the type first.
+	Owner(typ string) (string, bool)
 	HasSynced() bool
 }
 
@@ -42,6 +44,9 @@ type Bindings interface {
 type Providers struct {
 	Declarations Declarations
 	Bindings     Bindings
+	// DeniedNamespaces are runtime namespaces whose ServiceAccounts never
+	// publish for providers, whatever a declaration says.
+	DeniedNamespaces []string
 }
 
 func (p *Providers) synced() bool { return p.Declarations.HasSynced() && p.Bindings.HasSynced() }
@@ -64,7 +69,8 @@ func (h *Handler) serveProvider(w http.ResponseWriter, r *http.Request, sender, 
 
 	decl, found := h.Providers.Declarations.Get(cluster, name)
 	sa := serviceAccountName(sender)
-	if !found || !decl.Ready || sa == "" || !slices.Contains(decl.ServiceAccounts, sa) {
+	ns, _, _ := strings.Cut(sa, "/")
+	if !found || !decl.Ready || sa == "" || !slices.Contains(decl.ServiceAccounts, sa) || slices.Contains(h.Providers.DeniedNamespaces, ns) {
 		// One answer for all three, so a sender learns nothing about other
 		// providers' declarations.
 		h.Log.Info().Str("sender", sender).Str("cluster", cluster).Str("publisher", name).Msg("rejected sender")
@@ -77,9 +83,16 @@ func (h *Handler) serveProvider(w http.ResponseWriter, r *http.Request, sender, 
 		http.Error(w, "not a CloudEvent: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	if strings.HasPrefix(e.Type(), contract.ReservedTypePrefix) || !slices.Contains(decl.Types, e.Type()) {
+	if contract.IsReservedType(e.Type()) || !slices.Contains(decl.Types, e.Type()) {
 		h.Log.Info().Str("sender", sender).Str("cluster", cluster).Str("type", e.Type()).Msg("rejected type")
 		http.Error(w, "type "+e.Type()+" is not declared by this publisher", http.StatusForbidden)
+		return
+	}
+	// Checked here as well as by the controller: the ingress doesn't rely on
+	// status alone for who owns a type.
+	if owner, ok := h.Providers.Declarations.Owner(e.Type()); ok && owner != cluster {
+		h.Log.Info().Str("sender", sender).Str("cluster", cluster).Str("type", e.Type()).Str("owner", owner).Msg("rejected type of another provider")
+		http.Error(w, "type "+e.Type()+" belongs to another provider", http.StatusForbidden)
 		return
 	}
 	org, _ := e.Extensions()[contract.OrgExtension].(string)

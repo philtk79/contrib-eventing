@@ -72,6 +72,7 @@ func TestReconcile(t *testing.T) {
 		{"accepted", []string{"prov1"}, []string{"io.example.ping"}, metav1.ConditionTrue, "Accepted", "http://ingress.example/providers/prov1/pub"},
 		{"not a provider", []string{"prov2"}, []string{"io.example.ping"}, metav1.ConditionFalse, "NotAProvider", ""},
 		{"reserved type", []string{"prov1"}, []string{"io.example.ping", "io.platform-mesh.iam.user.created.v1alpha1"}, metav1.ConditionFalse, "ReservedType", ""},
+		{"look-alike of a reserved type", []string{"prov1"}, []string{"io.platform-mesh-iam.membership.granted"}, metav1.ConditionFalse, "ReservedType", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ep := publisher(tc.types...)
@@ -225,4 +226,76 @@ func TestGrantsStartWaitsForTheIndex(t *testing.T) {
 	cancel()
 	<-done
 	assert.Equal(t, []string{"eventing-providers-bind-prov1"}, grantNames(t, c), "nothing is removed before the providers are known")
+}
+
+type fakeOwners struct {
+	owners map[string]string
+	synced bool
+}
+
+func (f *fakeOwners) Owner(typ string) (string, bool) { o, ok := f.owners[typ]; return o, ok }
+func (f *fakeOwners) HasSynced() bool                 { return f.synced }
+
+func readyReason(t *testing.T, c ctrlruntimeclient.Client) (string, string) {
+	t.Helper()
+	got := &providersv1alpha1.EventPublisher{}
+	require.NoError(t, c.Get(context.Background(), ctrlruntimeclient.ObjectKey{Name: "pub"}, got))
+	cond := meta.FindStatusCondition(got.Status.Conditions, "Ready")
+	if cond == nil {
+		return "", got.Status.URL
+	}
+	return cond.Reason, got.Status.URL
+}
+
+func TestReconcileTypeConflict(t *testing.T) {
+	owners := &fakeOwners{synced: true, owners: map[string]string{
+		"io.example.ping": "prov1",
+		"io.other.ping":   "prov2",
+	}}
+	key := types.NamespacedName{Name: "pub"}
+
+	ep := publisher("io.example.ping")
+	c := fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(ep).WithStatusSubresource(ep).Build()
+	r := &Reconciler{Index: newFakeIndex("prov1"), Owners: owners, IngressURL: "http://ingress.example"}
+	_, err := r.reconcile(context.Background(), c, "prov1", key)
+	require.NoError(t, err)
+	reason, url := readyReason(t, c)
+	assert.Equal(t, "Accepted", reason, "its own type")
+	assert.NotEmpty(t, url)
+
+	ep = publisher("io.example.ping", "io.other.ping")
+	c = fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(ep).WithStatusSubresource(ep).Build()
+	_, err = r.reconcile(context.Background(), c, "prov1", key)
+	require.NoError(t, err)
+	reason, url = readyReason(t, c)
+	assert.Equal(t, "TypeConflict", reason)
+	assert.Empty(t, url)
+
+	// Until the other declarations are known, no verdict.
+	owners.synced = false
+	ep = publisher("io.example.ping")
+	c = fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(ep).WithStatusSubresource(ep).Build()
+	res, err := r.reconcile(context.Background(), c, "prov1", key)
+	require.NoError(t, err)
+	assert.NotZero(t, res.RequeueAfter)
+	reason, _ = readyReason(t, c)
+	assert.Empty(t, reason)
+}
+
+func TestReconcileDeniedNamespace(t *testing.T) {
+	key := types.NamespacedName{Name: "pub"}
+	for sa, want := range map[string]string{
+		"providers/sample":                 "Accepted",
+		"platform-mesh-system/sample":      "ServiceAccountNotAllowed",
+		"contrib-eventing/openfga-adapter": "ServiceAccountNotAllowed",
+	} {
+		ep := publisher("io.example.ping")
+		ep.Spec.ServiceAccounts = []string{"providers/ok", sa}
+		c := fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(ep).WithStatusSubresource(ep).Build()
+		r := &Reconciler{Index: newFakeIndex("prov1"), DeniedNamespaces: []string{"platform-mesh-system", "contrib-eventing"}, IngressURL: "http://ingress.example"}
+		_, err := r.reconcile(context.Background(), c, "prov1", key)
+		require.NoError(t, err)
+		reason, _ := readyReason(t, c)
+		assert.Equal(t, want, reason, sa)
+	}
 }

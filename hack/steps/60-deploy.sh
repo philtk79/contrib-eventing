@@ -12,8 +12,9 @@ TRAEFIK_SERVICE=${TRAEFIK_SERVICE:-platform-mesh-prerequisites-traefik}
 # Both adapters use the same user claim as security-operator and iam-service, so
 # user ids in events are the ones the rest of the platform uses. Only email and
 # sub are supported; the chart refuses anything else.
-USER_CLAIM=$(kind_kubectl -n platform-mesh-system get deploy security-operator -o json |
-  jq -r '[.spec.template.spec.containers[] | select(.name == "security-operator") | (.args // [])[] |
+# Without security-operator (not every installation runs it) the default, email.
+USER_CLAIM=$({ kind_kubectl -n platform-mesh-system get deploy security-operator -o json 2>/dev/null || echo '{}'; } |
+  jq -r '[.spec.template.spec.containers[]? | select(.name == "security-operator") | (.args // [])[] |
     select(startswith("--user-claim=")) | ltrimstr("--user-claim=")] | first // "email"')
 
 # The ocm CLI, for hack/ocm-component.sh. Checked against config/ocm/sha256sums.
@@ -102,8 +103,11 @@ jq -n --arg ns "$NS" --arg name "$PROVIDER" --arg version "$COMPONENT_VERSION" -
       values: {
         # The kind node pulls nothing from the registry, so the loaded image.
         image: {repository: ($image | sub(":[^:]*$"; "")), tag: ($image | sub("^.*:"; "")), pullPolicy: "IfNotPresent"},
-        httpRoute: {baseDomain: $domain},
+        # test/e2e.sh checks the Gateway route.
+        httpRoute: {enabled: true, baseDomain: $domain},
         allowedSinkHosts: ($sinks | split(",")),
+        # The demo sinks are plain http Services in the kind cluster.
+        allowPlainHTTPSinks: true,
         userClaim: $claim,
         # From hack/steps/45-keycloak-reader.sh.
         keycloak: {readerSecret: "contrib-eventing-keycloak-reader"},

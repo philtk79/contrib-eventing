@@ -16,6 +16,15 @@
 {{- fail (printf "ConfigMap %s/config-br-default-channel does not make NatsJetStreamChannel the default channel of new Brokers" $.Values.knative.namespace) }}
 {{- end }}
 {{- end }}
+{{- /* NATS has no authentication; without its namespace the chart's NetworkPolicy for it can't be created. Not checked by helm template. */}}
+{{- if (lookup "v1" "Namespace" "" .Release.Namespace) }}
+{{- if not (lookup "v1" "Namespace" "" .Values.nats.namespace) }}
+{{- fail (printf "namespace %s (nats.namespace) is missing: eventing needs NATS JetStream there, see the README" .Values.nats.namespace) }}
+{{- end }}
+{{- if not (lookup "v1" "ConfigMap" .Values.knative.namespace "config-nats") }}
+{{- fail (printf "ConfigMap %s/config-nats is missing: the JetStream channel doesn't know where NATS is" .Values.knative.namespace) }}
+{{- end }}
+{{- end }}
 {{- if not .Values.kcp.kubeconfigSecret }}
 {{- fail "kcp.kubeconfigSecret must name the provider kubeconfig Secret" }}
 {{- end }}

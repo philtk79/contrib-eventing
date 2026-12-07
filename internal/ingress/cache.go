@@ -10,6 +10,8 @@ import (
 	"crypto/sha256"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 // CachingAuthenticator remembers successful authentications for a short
@@ -24,6 +26,9 @@ type CachingAuthenticator struct {
 
 	mu      sync.Mutex
 	entries map[[sha256.Size]byte]cacheEntry
+
+	// inflight lets concurrent misses for the same token share one review.
+	inflight singleflight.Group
 }
 
 type cacheEntry struct {
@@ -52,12 +57,15 @@ func (c *CachingAuthenticator) Authenticate(ctx context.Context, token string) (
 	}
 	c.mu.Unlock()
 
-	// Not holding the lock here: concurrent misses for the same token may
-	// review it twice, which is cheaper than serialising all reviews.
-	user, err := c.next.Authenticate(ctx, token)
+	// Not holding the lock here, so reviews of different tokens run in
+	// parallel; concurrent misses for the same token share one review.
+	v, err, _ := c.inflight.Do(string(key[:]), func() (any, error) {
+		return c.next.Authenticate(ctx, token)
+	})
 	if err != nil {
 		return "", err
 	}
+	user := v.(string)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -24,7 +24,9 @@ spec:
         version: 0.1.0
         values:
           httpRoute:
-            # Required: the PlatformMesh's spec.exposure.baseDomain.
+            # Only for publishers outside the cluster. Then also set baseDomain
+            # to the PlatformMesh's spec.exposure.baseDomain.
+            enabled: false
             baseDomain: ""
           # Hosts Subscriptions may deliver to, exact or *.suffix.
           allowedSinkHosts: []

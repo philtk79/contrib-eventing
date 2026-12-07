@@ -10,6 +10,7 @@ package publisher
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,9 +41,23 @@ type Providers interface {
 	HasSynced() bool
 }
 
+// TypeOwners tells which workspace declared an event type first.
+type TypeOwners interface {
+	Owner(typ string) (string, bool)
+	HasSynced() bool
+}
+
 type Reconciler struct {
 	Manager mcmanager.Manager
 	Index   Providers
+	// Owners finds types that another provider declared first. Nil turns the
+	// check off.
+	Owners TypeOwners
+	// DeniedNamespaces are runtime namespaces whose ServiceAccounts can't
+	// publish for providers: namespaces shared with the platform or with other
+	// providers, where anyone could create a ServiceAccount of the declared
+	// name.
+	DeniedNamespaces []string
 	// IngressURL is where providers post, without a trailing slash. A
 	// declaration's status.url is IngressURL/providers/<cluster>/<name>.
 	IngressURL string
@@ -69,8 +84,9 @@ func (r *Reconciler) reconcile(ctx context.Context, c ctrlruntimeclient.Client, 
 	if err := c.Get(ctx, key, ep); err != nil {
 		return ctrl.Result{}, ctrlruntimeclient.IgnoreNotFound(err)
 	}
-	if !r.Index.HasSynced() {
-		// Not knowing the provider workspaces yet is not "not a provider".
+	if !r.Index.HasSynced() || (r.Owners != nil && !r.Owners.HasSynced()) {
+		// Not knowing the provider workspaces or the other declarations yet
+		// is not "not a provider" or "no conflict".
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
 
@@ -100,11 +116,31 @@ func (r *Reconciler) decide(cluster string, ep *providersv1alpha1.EventPublisher
 		}
 	}
 	for _, t := range ep.Spec.Types {
-		if strings.HasPrefix(t, contract.ReservedTypePrefix) {
+		if contract.IsReservedType(t) {
 			return "", metav1.Condition{
 				Status:  metav1.ConditionFalse,
 				Reason:  providersv1alpha1.ReasonReservedType,
-				Message: "type " + t + " starts with " + contract.ReservedTypePrefix + ", which is reserved for the platform",
+				Message: "type " + t + " is, or looks like, " + contract.ReservedTypePrefix + "*, which is reserved for the platform",
+			}
+		}
+	}
+	for _, sa := range ep.Spec.ServiceAccounts {
+		if ns, _, _ := strings.Cut(sa, "/"); slices.Contains(r.DeniedNamespaces, ns) {
+			return "", metav1.Condition{
+				Status:  metav1.ConditionFalse,
+				Reason:  providersv1alpha1.ReasonServiceAccountNotAllowed,
+				Message: "ServiceAccount " + sa + " is in namespace " + ns + ", which is shared; run the provider in a namespace of its own",
+			}
+		}
+	}
+	if r.Owners != nil {
+		for _, t := range ep.Spec.Types {
+			if owner, ok := r.Owners.Owner(t); ok && owner != cluster {
+				return "", metav1.Condition{
+					Status:  metav1.ConditionFalse,
+					Reason:  providersv1alpha1.ReasonTypeConflict,
+					Message: "type " + t + " belongs to the provider workspace " + owner + ", which declared it first",
+				}
 			}
 		}
 	}

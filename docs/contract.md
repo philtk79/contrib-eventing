@@ -264,7 +264,7 @@ Providers publish their own events, see [publishing from a provider](providers.m
 - **`pmaccount`**, the account's `accountId` as in the membership events, is set by providers on events that are for one account. The ingress checks that the account is in `pmorg` and that the org or the account bound the provider's APIExport.
 - **`data`** is the provider's own. The platform does not look at it.
 
-What the platform guarantees about a provider event is the sender, the type, the org and the source. It does not guarantee the data: a provider that puts one org's data into an event labelled with another org has a bug of its own. Subscribers who need to know which provider sent an event use `source`; two providers may use the same type.
+What the platform guarantees about a provider event is the sender, the type, the org and the source. It does not guarantee the data: a provider that puts one org's data into an event labelled with another org has a bug of its own. A type belongs to the provider that declared it first; the ingress refuses it from any other provider. Subscribers who want one sender only set `filter.sources` (see the subscriber guide).
 
 ## What subscribers should expect
 

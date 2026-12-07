@@ -10,7 +10,10 @@ package declarations
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	providersv1alpha1 "github.com/platform-mesh/contrib-eventing/api/providers/v1alpha1"
 	"go.platform-mesh.io/golang-commons/logger"
@@ -41,6 +44,9 @@ type Declaration struct {
 	ServiceAccounts []string
 	APIExport       string
 	Types           []string
+	// Created is when the EventPublisher was created. The first declaration
+	// of a type owns it (see Owner).
+	Created time.Time
 }
 
 // Store is safe for concurrent use.
@@ -140,6 +146,27 @@ func (s *Store) Get(cluster, name string) (Declaration, bool) {
 	return d, ok
 }
 
+// Owner returns the workspace that owns the event type: the one whose
+// EventPublisher declared it first, by creation time, ties broken by
+// cluster/name. Types can't be changed after creation, so this is the first
+// declaration of the type, and no later edit can move it.
+func (s *Store) Owner(typ string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var owner, ownerKey string
+	var ownerCreated time.Time
+	for key, d := range s.byName {
+		if !slices.Contains(d.Types, typ) {
+			continue
+		}
+		if ownerKey == "" || d.Created.Before(ownerCreated) || (d.Created.Equal(ownerCreated) && key < ownerKey) {
+			owner, _, _ = strings.Cut(key, "/")
+			ownerKey, ownerCreated = key, d.Created
+		}
+	}
+	return owner, ownerKey != ""
+}
+
 func (s *Store) set(obj any) {
 	ep, ok := obj.(*providersv1alpha1.EventPublisher)
 	if !ok {
@@ -157,6 +184,7 @@ func (s *Store) set(obj any) {
 		ServiceAccounts: ep.Spec.ServiceAccounts,
 		APIExport:       ep.Spec.APIExport,
 		Types:           ep.Spec.Types,
+		Created:         ep.CreationTimestamp.Time,
 	}
 	s.mu.Lock()
 	s.byName[cluster+"/"+ep.Name] = d

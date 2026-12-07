@@ -17,12 +17,19 @@ type SubscriptionSpec struct {
 }
 
 // Filter selects events. An event matches if its type is one of Types and, if
-// Orgs is set, its org (the pmorg extension) is one of Orgs.
+// Orgs is set, its org (the pmorg extension) is one of Orgs and, if Sources is
+// set, its source is one of Sources.
 type Filter struct {
 	// +kubebuilder:validation:MinItems=1
 	Types []string `json:"types"`
 	// +optional
 	Orgs []string `json:"orgs,omitempty"`
+	// Sources pins the Subscription to senders. The ingress sets the source,
+	// so it tells who sent an event: platform-mesh.io/providers/<cluster>/<apiExport>
+	// for a provider, platform-mesh.io/orgs/<org>/iam for the platform.
+	// +optional
+	// +kubebuilder:validation:items:MinLength=1
+	Sources []string `json:"sources,omitempty"`
 }
 
 // Sink is where matching events are sent, as CloudEvents over HTTP.

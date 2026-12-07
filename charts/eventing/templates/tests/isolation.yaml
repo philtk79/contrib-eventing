@@ -1,0 +1,48 @@
+{{- /*
+helm test: checks that only eventing's ingress gets events into the broker.
+All of that rests on NetworkPolicies, which do nothing if the CNI doesn't
+enforce them, and on the NATS policy. This pod has none of the ingress' labels,
+so every connection below must fail.
+*/}}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "eventing.name" (dict "ctx" . "component" "isolation-test") }}
+  labels:
+    app.kubernetes.io/name: eventing-test
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: probe
+      image: {{ .Values.tests.image }}
+      securityContext:
+        {{- include "eventing.containerSecurityContext" . | nindent 8 }}
+      command: [sh, -c]
+      args:
+        - |
+          failed=0
+          reachable() { nc -z -w 3 "$1" "$2" 2>/dev/null; }
+          check() {
+            if reachable "$2" "$3"; then echo "FAIL: $1 ($2:$3) is reachable"; failed=1
+            else echo "ok: $1 is closed"; fi
+          }
+          check "Knative broker ingress" broker-ingress.{{ .Values.knative.namespace }}.svc.cluster.local 80
+          check "Knative broker filter" broker-filter.{{ .Values.knative.namespace }}.svc.cluster.local 80
+          check "NATS" nats.{{ .Values.nats.namespace }}.svc.cluster.local {{ .Values.nats.port }}
+          # The same probe must reach something that is open, or a broken
+          # network would pass the test.
+          if reachable {{ include "eventing.name" (dict "ctx" . "component" "ingress") }}.{{ .Release.Namespace }}.svc.cluster.local 80; then
+            echo "ok: eventing's ingress is reachable"
+          else
+            echo "FAIL: eventing's ingress is not reachable either, so the probe proves nothing"; failed=1
+          fi
+          exit $failed

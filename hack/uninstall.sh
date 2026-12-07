@@ -76,8 +76,10 @@ if kind_kubectl get crd brokers.eventing.knative.dev >/dev/null 2>&1; then
   kind_kubectl -n "$NS" delete broker default --ignore-not-found --timeout=300s >/dev/null ||
     die "Broker $NS/default is not gone, its NetworkPolicies stay"
 fi
-kind_kubectl -n knative-eventing delete networkpolicy -l "app.kubernetes.io/name=eventing,app.kubernetes.io/instance=$PROVIDER" \
-  --ignore-not-found >/dev/null
+for policy_ns in knative-eventing nats-io; do
+  kind_kubectl -n "$policy_ns" delete networkpolicy -l "app.kubernetes.io/name=eventing,app.kubernetes.io/instance=$PROVIDER" \
+    --ignore-not-found >/dev/null
+done
 kind_kubectl -n "$NS" delete configmap eventing-openfga-adapter-state eventing-keycloak-adapter-state --ignore-not-found >/dev/null
 # The reader Secret is the stopgap's, so it goes only if the stopgap ran.
 if [[ -n $stopgap ]]; then

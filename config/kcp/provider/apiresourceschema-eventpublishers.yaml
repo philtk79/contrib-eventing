@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261202-3df1f35.eventpublishers.providers.eventing.platform-mesh.io
+  name: v261204-d12d8d3.eventpublishers.providers.eventing.platform-mesh.io
 spec:
   group: providers.eventing.platform-mesh.io
   names:
@@ -69,11 +69,19 @@ spec:
                 Types are the event types the provider sends. They must not start with
                 io.platform-mesh., which is reserved for the platform. Use names under
                 the provider's own domain.
+
+                A type belongs to the provider whose EventPublisher declared it first,
+                by creation time. Types can't be changed, so an old EventPublisher can't
+                take over a type later: to send new types, create another one.
               items:
                 minLength: 1
                 type: string
               minItems: 1
               type: array
+              x-kubernetes-validations:
+              - message: types can't be changed; create another EventPublisher for
+                  new types
+                rule: self == oldSelf
           required:
           - apiExport
           - serviceAccounts

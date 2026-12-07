@@ -102,6 +102,9 @@ func triggerSpec(sub *v1alpha1.Subscription) map[string]any {
 	if len(sub.Spec.Filter.Orgs) > 0 {
 		filters = append(filters, anyOf(contract.OrgExtension, sub.Spec.Filter.Orgs))
 	}
+	if len(sub.Spec.Filter.Sources) > 0 {
+		filters = append(filters, anyOf("source", sub.Spec.Filter.Sources))
+	}
 	spec := map[string]any{
 		"broker":     BrokerName,
 		"filters":    filters,

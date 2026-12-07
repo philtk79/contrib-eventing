@@ -131,3 +131,21 @@ func TestUserProfile(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"user":{"id":"a","email":"ada@example.com","firstName":"Ada","lastName":"Lovelace"},"roles":["member"]}`, string(b))
 }
+
+func TestIsReservedType(t *testing.T) {
+	for typ, want := range map[string]bool{
+		TypeMembershipGranted:                     true,
+		"io.platform-mesh.anything":               true,
+		"io.platform-mesh-iam.membership.granted": true,
+		"io.platformmesh.iam.membership.granted":  true,
+		"IO.Platform_Mesh.iam":                    true,
+		"io.platform-mesh":                        true,
+		"io.platform.mesh.x":                      true,
+		"io.example.ping":                         false,
+		"io.platform.example":                     false,
+		"com.platform-mesh.x":                     false,
+		"":                                        false,
+	} {
+		assert.Equal(t, want, IsReservedType(typ), typ)
+	}
+}

@@ -46,7 +46,7 @@ func TestStore(t *testing.T) {
 	s.set(publisher(1, 1, metav1.ConditionTrue))
 	d, ok := s.Get("prov1", "pub")
 	assert.True(t, ok)
-	assert.Equal(t, Declaration{Ready: true, ServiceAccounts: []string{"ns/sa"}, APIExport: "export", Types: []string{"io.example.a"}}, d)
+	assert.Equal(t, Declaration{Ready: true, ServiceAccounts: []string{"ns/sa"}, APIExport: "export", Types: []string{"io.example.a"}, Created: d.Created}, d)
 	_, ok = s.Get("prov2", "pub")
 	assert.False(t, ok, "the name is only unique in its workspace")
 
@@ -102,4 +102,40 @@ func TestStoreIgnoresObjectsWithoutCluster(t *testing.T) {
 	s.set(ep)
 	_, ok := s.Get("", "pub")
 	assert.False(t, ok)
+}
+
+func TestStoreOwner(t *testing.T) {
+	s := New()
+	at := func(cluster, name string, created int64, types ...string) *providersv1alpha1.EventPublisher {
+		ep := publisher(1, 1, metav1.ConditionTrue)
+		ep.Name = name
+		ep.Spec.Types = types
+		ep.CreationTimestamp = metav1.Unix(created, 0)
+		ep.SetAnnotations(map[string]string{clusterAnnotation: cluster})
+		return ep
+	}
+	_, ok := s.Owner("io.example.a")
+	assert.False(t, ok)
+
+	s.set(at("late", "pub", 200, "io.example.a"))
+	s.set(at("early", "pub", 100, "io.example.a", "io.example.b"))
+	s.set(at("early", "second", 300, "io.example.c"))
+	s.set(at("tie-b", "pub", 50, "io.example.d"))
+	s.set(at("tie-a", "pub", 50, "io.example.d"))
+
+	for typ, want := range map[string]string{
+		"io.example.a": "early",
+		"io.example.b": "early",
+		"io.example.c": "early",
+		"io.example.d": "tie-a",
+	} {
+		owner, ok := s.Owner(typ)
+		assert.True(t, ok, typ)
+		assert.Equal(t, want, owner, typ)
+	}
+
+	// The owner deletes its declaration; the next one takes the type.
+	s.delete(at("early", "pub", 100))
+	owner, _ := s.Owner("io.example.a")
+	assert.Equal(t, "late", owner)
 }

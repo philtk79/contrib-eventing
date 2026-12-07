@@ -97,9 +97,10 @@ func runSubscriptionController(_ *cobra.Command, _ []string) { // coverage-ignor
 		log.Fatal().Err(err).Msg("unable to create client for the local cluster")
 	}
 	r := &subscription.Reconciler{
-		Manager:          mgr,
-		Delivery:         &knative.Backend{Client: localClient, Namespace: subscriptionControllerCfg.BrokerNamespace},
-		AllowedSinkHosts: subscriptionControllerCfg.AllowedSinkHosts,
+		Manager:             mgr,
+		Delivery:            &knative.Backend{Client: localClient, Namespace: subscriptionControllerCfg.BrokerNamespace},
+		AllowedSinkHosts:    subscriptionControllerCfg.AllowedSinkHosts,
+		AllowPlainHTTPSinks: subscriptionControllerCfg.AllowPlainHTTPSinks,
 	}
 	if len(r.AllowedSinkHosts) == 0 {
 		log.Warn().Msg("no --allowed-sink-hosts: no Subscription will get events")
