@@ -274,30 +274,49 @@ wait_for "Subscription ready" 60 subscription_ready
 sleep 15
 
 log "Only known publishers get events into the broker"
+# in_pod <image> <command...>: the command's output, from a fresh pod in
+# "default". Not kubectl run -i: it can attach after a short command has
+# exited and then loses the output, so an empty answer would look like a
+# blocked connection. Prints nothing if the pod never finishes.
+in_pod() {
+  local pod=e2e-probe-$RANDOM image=$1 phase="" i
+  shift
+  kind_kubectl -n default run "$pod" --restart=Never --quiet --image="$image" --command -- "$@" >/dev/null
+  for ((i = 0; i < 120; i++)); do
+    phase=$(kind_kubectl -n default get pod "$pod" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+    [[ $phase == Succeeded || $phase == Failed ]] && break
+    sleep 1
+  done
+  [[ $phase == Succeeded || $phase == Failed ]] && kind_kubectl -n default logs "$pod" 2>/dev/null || true
+  kind_kubectl -n default delete pod "$pod" --wait=false >/dev/null 2>&1 || true
+}
+# probe <url> [token]: the status code of a forged event posted from another
+# namespace; 000 when nothing answers.
 probe() {
-  kind_kubectl -n default run "e2e-probe-$RANDOM" --rm -i --restart=Never --quiet --image=curlimages/curl:8.5.0 --command -- \
+  in_pod curlimages/curl:8.5.0 \
     curl -s -m 5 -o /dev/null -w '%{http_code}' -X POST "$1" -H "Ce-Id: forged" -H "Ce-Specversion: 1.0" \
     -H "Ce-Type: io.platform-mesh.iam.membership.granted.v1alpha1" -H "Ce-Source: forged" -H "Ce-Pmorg: $ORG" \
-    -H "Ce-Knativebrokerttl: 255" -H "Content-Type: application/json" ${2:+-H "Authorization: Bearer $2"} -d '{}' 2>/dev/null || true
+    -H "Ce-Knativebrokerttl: 255" -H "Content-Type: application/json" ${2:+-H "Authorization: Bearer $2"} -d '{}'
 }
+# Blocked means no answer at all (000), not an answer the test didn't get.
 code=$(probe "http://broker-ingress.knative-eventing.svc.cluster.local/$NS/default")
-[[ $code != 202 ]] && pass "direct post to the broker is blocked" || fail "broker accepted a forged event"
+[[ $code == 000 ]] && pass "direct post to the broker is blocked" || fail "direct post to the broker: ${code:-no output from the probe pod}"
 # Behind the broker ingress: the channel, and the filter that delivers to a Trigger.
 code=$(probe "$(kind_kubectl -n "$NS" get natsjetstreamchannel default-kne-trigger -o jsonpath='{.status.address.url}')")
-[[ $code != 202 ]] && pass "direct post to the channel is blocked" || fail "channel accepted a forged event"
+[[ $code == 000 ]] && pass "direct post to the channel is blocked" || fail "direct post to the channel: ${code:-no output from the probe pod}"
 trigger=$(kind_kubectl -n "$NS" get triggers -o jsonpath='{.items[0].metadata.name}/{.items[0].metadata.uid}')
 code=$(probe "http://broker-filter.knative-eventing.svc.cluster.local/triggers/$NS/$trigger")
-[[ $code != 200 && $code != 202 ]] && pass "direct post to the broker filter is blocked" || fail "broker filter accepted a forged event"
-# NATS has no auth; a client that gets in sees the server's INFO line.
+[[ $code == 000 ]] && pass "direct post to the broker filter is blocked" || fail "direct post to the broker filter: ${code:-no output from the probe pod}"
+# NATS has no auth; a client that gets in sees the server's INFO line. The
+# prefix shows that the pod ran.
 # shellcheck disable=SC2016 # expands in the pod
-nats=$(kind_kubectl -n default run "e2e-probe-$RANDOM" --rm -i --restart=Never --quiet --image=busybox:1.36 --command -- \
-  sh -c 'echo "$(sleep 2 | nc -w 3 nats.nats-io.svc.cluster.local 4222)"' </dev/null 2>/dev/null || true)
-[[ $nats != *INFO* ]] && pass "NATS is closed to other pods" || fail "another pod reached NATS"
+nats=$(in_pod busybox:1.36 sh -c 'echo "nats:$(sleep 2 | nc -w 3 nats.nats-io.svc.cluster.local 4222)"')
+[[ $nats == nats:* && $nats != *INFO* ]] && pass "NATS is closed to other pods" || fail "NATS: ${nats:-no output from the probe pod}"
 code=$(probe "$INGRESS_URL")
-[[ $code == 401 ]] && pass "ingress without token: 401" || fail "ingress without token: $code"
+[[ $code == 401 ]] && pass "ingress without token: 401" || fail "ingress without token: ${code:-no output from the probe pod}"
 token=$(kind_kubectl -n default create token default --audience contrib-eventing)
 code=$(probe "$INGRESS_URL" "$token")
-[[ $code == 403 ]] && pass "ingress with another workload's token: 403" || fail "ingress with foreign token: $code"
+[[ $code == 403 ]] && pass "ingress with another workload's token: 403" || fail "ingress with foreign token: ${code:-no output from the probe pod}"
 host=eventing.services.$BASE_DOMAIN
 # -k: the platform's certificate covers *.<domain> but not *.services.<domain>,
 # so Traefik answers that listener with its own default certificate.
