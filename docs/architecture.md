@@ -13,7 +13,7 @@ Eventing tells other systems when something changes in the platform, so they don
 - **Subscriptions.** A platform admin declares which event types go to which URL, optionally limited to some orgs (a kcp API). A controller turns each one into a delivery rule in the broker (a Knative Trigger).
 - **Delivery.** The broker sends every event to each matching subscriber with an HTTP POST. If the subscriber fails, it retries with growing pauses, then hands the event to a dead letter address if one is set.
 - **Guarantees.** An event arrives at least once and in no particular order. Subscribers should ignore duplicates by event id.
-- **Safety.** Subscribers can only be on hosts the platform operator allows. Their replies are blocked. Network rules keep anyone from skipping the front door (Kubernetes NetworkPolicies).
+- **Safety.** Subscribers can only be on hosts the platform operator allows. Their replies are blocked. Network rules keep anyone from skipping the front door (Kubernetes NetworkPolicies). The whole chain is in [security](security.md).
 - **Optional.** Eventing is a separate module. It changes nothing in the rest of the platform, which works the same without it.
 
 ## The parts

@@ -21,7 +21,7 @@ OpenFGA can't send events, so the adapter reads its changelog and turns a change
 
 A second adapter reads Keycloak's event store and sends an event after every login. Later more systems get adapters (kcp), and providers will be able to send their own events too.
 
-More detail: [architecture](docs/architecture.md), [event contract](docs/contract.md), [receiving events](docs/subscribing.md), [decisions](docs/adr/).
+More detail: [architecture](docs/architecture.md), [event contract](docs/contract.md), [receiving events](docs/subscribing.md), [security](docs/security.md), [decisions](docs/adr/).
 
 ## What it does not do
 
