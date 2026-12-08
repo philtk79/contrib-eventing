@@ -8,6 +8,8 @@ SPDX-License-Identifier: Apache-2.0
 package cmd
 
 import (
+	"os"
+
 	"github.com/spf13/cobra"
 
 	pmconfig "go.platform-mesh.io/golang-commons/config"
@@ -44,5 +46,23 @@ func initLog() { // coverage-ignore
 }
 
 func Execute() { // coverage-ignore
+	listAndWatchByDefault()
 	cobra.CheckErr(rootCmd.Execute())
+}
+
+// watchListEnv is client-go's switch for streaming the initial list of a
+// watch (WatchListClient, on by default since client-go 1.34).
+const watchListEnv = "KUBE_FEATURE_WatchListClient"
+
+// listAndWatchByDefault makes informers list and then watch, unless
+// KUBE_FEATURE_WatchListClient is set. With the streaming list, a kcp virtual
+// workspace sometimes never sends the bookmark that ends the initial list: the
+// informer waits forever, the kcp provider gives up on the workspace after
+// 30s and doesn't try again, and its objects are never reconciled. Seen in CI
+// for an EventPublisher right after its workspace bound the providers export.
+// Must run before client-go reads its feature gates.
+func listAndWatchByDefault() {
+	if _, set := os.LookupEnv(watchListEnv); !set {
+		_ = os.Setenv(watchListEnv, "false")
+	}
 }
