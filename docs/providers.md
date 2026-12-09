@@ -120,6 +120,7 @@ Read the file on every request. `internal/publish` in this repository does, and 
 | 400 | The event doesn't parse, `pmorg` is missing, or `pmaccount` is empty |
 | 401 | No token, or the token is not valid for the audience `contrib-eventing` |
 | 403 | The sender is not listed in this declaration, the declaration is not Ready, the type is not declared or is reserved, or neither the org nor the account bound your APIExport, or the account is unknown or not in `pmorg` |
+| 413 | The body is over 1 MiB, the most the broker's NATS takes per event. Don't retry |
 | 503 | The ingress has not loaded its state yet. Try again |
 | 5xx | Try again, with a delay |
 

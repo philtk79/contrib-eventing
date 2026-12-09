@@ -9,8 +9,11 @@ SPDX-License-Identifier: Apache-2.0
 package ingress
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -24,6 +27,29 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// MaxEventBytes caps the body of an event. NATS JetStream, behind the broker,
+// takes about 1 MiB per message by default, so a larger event couldn't be
+// delivered anyway; reading it whole could take the ingress down, and the
+// adapters' events with it.
+const MaxEventBytes = 1 << 20
+
+// readBody reads the body, up to MaxEventBytes, so a too large event is turned
+// away before it is parsed. It answers 413 for one, and reports false.
+func readBody(w http.ResponseWriter, r *http.Request) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxEventBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, fmt.Sprintf("an event may have at most %d bytes", MaxEventBytes), http.StatusRequestEntityTooLarge)
+			return false
+		}
+		http.Error(w, "reading the event failed", http.StatusBadRequest)
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return true
+}
 
 // Authenticator returns the user a bearer token belongs to.
 type Authenticator interface {
@@ -56,6 +82,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	sender, ok := h.authenticate(w, r)
 	if !ok {
+		return
+	}
+	if !readBody(w, r) {
 		return
 	}
 	if isProvider {

@@ -68,3 +68,35 @@ func TestHandler(t *testing.T) {
 	}
 	assert.Equal(t, []string{"acme"}, forwarded)
 }
+
+func TestHandlerBodyLimit(t *testing.T) {
+	forwarded := 0
+	h := &Handler{
+		Auth:       fakeAuth{"adapter": "system:serviceaccount:contrib-eventing:openfga-adapter"},
+		Publishers: []string{"system:serviceaccount:contrib-eventing:openfga-adapter"},
+		Log:        testlogger.New().HideLogOutput().Logger,
+		Forward:    func(context.Context, cloudevents.Event) error { forwarded++; return nil },
+	}
+	for _, tc := range []struct {
+		name string
+		size int
+		want int
+	}{
+		{"at the limit", MaxEventBytes, http.StatusAccepted},
+		{"one byte over", MaxEventBytes + 1, http.StatusRequestEntityTooLarge},
+	} {
+		body := `"` + strings.Repeat("x", tc.size-2) + `"`
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		req.Header.Set("Ce-Specversion", "1.0")
+		req.Header.Set("Ce-Id", "1")
+		req.Header.Set("Ce-Type", "t")
+		req.Header.Set("Ce-Source", "s")
+		req.Header.Set("Ce-Pmorg", "acme")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer adapter")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		assert.Equal(t, tc.want, rec.Code, "%s: %s", tc.name, rec.Body)
+	}
+	assert.Equal(t, 1, forwarded)
+}
