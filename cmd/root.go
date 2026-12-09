@@ -26,7 +26,7 @@ var rootCmd = &cobra.Command{
 
 func init() {
 	defaultCfg.AddFlags(rootCmd.PersistentFlags())
-	rootCmd.AddCommand(kcpSetupCmd, subscriptionControllerCmd, openFGAAdapterCmd, keycloakAdapterCmd, ingressCmd, sampleProviderCmd)
+	rootCmd.AddCommand(kcpSetupCmd, subscriptionControllerCmd, openFGAAdapterCmd, keycloakAdapterCmd, ingressCmd)
 	cobra.OnInitialize(initLog)
 }
 

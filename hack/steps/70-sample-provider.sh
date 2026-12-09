@@ -9,18 +9,28 @@ SAMPLE=sample-provider
 SAMPLE_COMPONENT=github.com/platform-mesh/contrib-eventing-sample-provider
 SAMPLE_EXPORT=sample.provider.example.io
 
+# Its own image, from the Dockerfile's sample-provider target: the eventing
+# image ships no test code.
+sample_source_hash=$({
+  echo "$source_hash"
+  cd "$ROOT" && find test/sample-provider -name '*.go' -type f -print0 | sort -z | xargs -0 sha256sum
+} | sha256sum | cut -c1-12)
+SAMPLE_IMAGE_TAGGED=${IMAGE%:*}-sample-provider:dev-$sample_source_hash
+ship_image sample-provider "$SAMPLE_IMAGE_TAGGED"
+SAMPLE_IMAGE_PUSHED=$REGISTRY:5000/${SAMPLE_IMAGE_TAGGED##*/}@$SHIPPED_DIGEST
+
 sample_hash=$({
   cd "$ROOT" && find test/sample-provider hack/ocm-component.sh -type f -print0 | sort -z | xargs -0 sha256sum
-  echo "$IMAGE_PUSHED"
+  echo "$SAMPLE_IMAGE_PUSHED"
 } | sha256sum | cut -c1-12)
 SAMPLE_VERSION=$(component_version "$SAMPLE" "$sample_hash")
-push_component "$SAMPLE_COMPONENT" "$SAMPLE_VERSION" test/sample-provider/chart test/sample-provider/ocm
+push_component "$SAMPLE_COMPONENT" "$SAMPLE_VERSION" test/sample-provider/chart test/sample-provider/ocm "$SAMPLE_IMAGE_PUSHED"
 
 log "Applying ManagedProvider $SAMPLE (component $SAMPLE_VERSION)"
 # host_aliases is from 60-deploy.sh.
 # shellcheck disable=SC2154
 jq -n --arg ns "$NS" --arg name "$SAMPLE" --arg version "$SAMPLE_VERSION" --arg component "$SAMPLE_COMPONENT" \
-  --arg registry "http://$REGISTRY:5000/ocm" --arg image "$IMAGE_TAGGED" --arg ws "$EVENTING_WS" \
+  --arg registry "http://$REGISTRY:5000/ocm" --arg image "$SAMPLE_IMAGE_TAGGED" --arg ws "$EVENTING_WS" \
   --argjson aliases "$host_aliases" '{
   apiVersion: "providers.platform-mesh.io/v1alpha1",
   kind: "ManagedProvider",

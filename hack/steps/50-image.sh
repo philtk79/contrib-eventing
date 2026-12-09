@@ -6,7 +6,6 @@
 source_hash=$(cd "$ROOT" && find go.mod go.sum main.go cmd api internal config/kcp -type f -print0 | sort -z |
   xargs -0 sha256sum | sha256sum | cut -c1-12)
 IMAGE_TAGGED=${IMAGE%:*}:dev-$source_hash
-image_name=${IMAGE_TAGGED##*/} && image_name=${image_name%:*}
 
 # registry_digest <repository> <tag>: the digest of the tag in the registry, if it is there.
 registry_digest() {
@@ -16,30 +15,43 @@ registry_digest() {
   tr -d '\r' <<<"$headers" | awk 'tolower($1) == "docker-content-digest:" {print $2}'
 }
 
-build() {
-  docker image inspect "$IMAGE_TAGGED" >/dev/null 2>&1 && return
-  log "Building the image"
-  docker build -q -t "$IMAGE_TAGGED" "$ROOT" >/dev/null
+# ship_image <Dockerfile target> <image:tag>: builds the target if needed,
+# loads it into the kind node and pushes it to the registry. Sets
+# SHIPPED_DIGEST to its digest there. The sample provider ships its own image
+# with it (hack/steps/70-sample-provider.sh).
+ship_image() {
+  local target=$1 tagged=$2 name built=false
+  name=${tagged##*/} && name=${name%:*}
+  build() {
+    $built && return
+    built=true
+    docker image inspect "$tagged" >/dev/null 2>&1 && return
+    log "Building the image $tagged"
+    docker build -q --target "$target" -t "$tagged" "$ROOT" >/dev/null
+  }
+
+  if docker exec "$KIND_NODE" ctr --namespace=k8s.io images ls -q | grep -qx "docker.io/${tagged}\|${tagged}"; then
+    log "Image $tagged is already loaded"
+  else
+    build
+    if command -v kind >/dev/null; then
+      kind load docker-image --name "${KIND_NODE%-control-plane}" "$tagged" >/dev/null
+    else
+      # This is what kind load does under the hood.
+      docker save "$tagged" | docker exec -i "$KIND_NODE" ctr --namespace=k8s.io images import - >/dev/null
+    fi
+  fi
+
+  SHIPPED_DIGEST=$(registry_digest "$name" "${tagged##*:}")
+  if [[ -z $SHIPPED_DIGEST ]]; then
+    build
+    log "Pushing the image to $REGISTRY"
+    docker tag "$tagged" "localhost:$REGISTRY_PORT/$name:${tagged##*:}"
+    docker push -q "localhost:$REGISTRY_PORT/$name:${tagged##*:}" >/dev/null
+    SHIPPED_DIGEST=$(registry_digest "$name" "${tagged##*:}")
+    [[ -n $SHIPPED_DIGEST ]] || die "image $name:${tagged##*:} is not in $REGISTRY after the push"
+  fi
 }
 
-if docker exec "$KIND_NODE" ctr --namespace=k8s.io images ls -q | grep -qx "docker.io/${IMAGE_TAGGED}\|${IMAGE_TAGGED}"; then
-  log "Image $IMAGE_TAGGED is already loaded"
-else
-  build
-  if command -v kind >/dev/null; then
-    kind load docker-image --name "${KIND_NODE%-control-plane}" "$IMAGE_TAGGED" >/dev/null
-  else
-    # This is what kind load does under the hood.
-    docker save "$IMAGE_TAGGED" | docker exec -i "$KIND_NODE" ctr --namespace=k8s.io images import - >/dev/null
-  fi
-fi
-
-IMAGE_DIGEST=$(registry_digest "$image_name" "${IMAGE_TAGGED##*:}")
-if [[ -z $IMAGE_DIGEST ]]; then
-  build
-  log "Pushing the image to $REGISTRY"
-  docker tag "$IMAGE_TAGGED" "localhost:$REGISTRY_PORT/$image_name:${IMAGE_TAGGED##*:}"
-  docker push -q "localhost:$REGISTRY_PORT/$image_name:${IMAGE_TAGGED##*:}" >/dev/null
-  IMAGE_DIGEST=$(registry_digest "$image_name" "${IMAGE_TAGGED##*:}")
-  [[ -n $IMAGE_DIGEST ]] || die "image $image_name:${IMAGE_TAGGED##*:} is not in $REGISTRY after the push"
-fi
+ship_image eventing "$IMAGE_TAGGED"
+IMAGE_DIGEST=$SHIPPED_DIGEST

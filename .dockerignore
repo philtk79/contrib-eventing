@@ -8,3 +8,4 @@
 !internal/
 !main.go
 !config/kcp/provider/
+!test/sample-provider/*.go

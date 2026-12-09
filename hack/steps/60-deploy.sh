@@ -46,8 +46,9 @@ component_version() {
   if [[ $current == *".h$2" ]]; then echo "$current"; else echo "0.0.0-dev.$(date +%s).h$2"; fi
 }
 
-# push_component <component> <version> <chart dir> <ocm dir>: builds the
-# component and puts it into the registry. Each build packs the chart anew, a
+# push_component <component> <version> <chart dir> <ocm dir> [<image>]: builds
+# the component, with eventing's image unless another is given, and puts it
+# into the registry. Each build packs the chart anew, a
 # new digest Flux would roll out, so an existing version is left alone.
 push_component() {
   local component=$1 version=$2 tmp
@@ -57,7 +58,7 @@ push_component() {
   fi
   log "Pushing component $component $version to $REGISTRY"
   tmp=$(mktemp -d)
-  PATH=$ocm_dir:$PATH CHART_DIR=$3 OCM_DIR=$4 "$ROOT/hack/ocm-component.sh" "$version" "$IMAGE_PUSHED" "$tmp/ctf" >/dev/null
+  PATH=$ocm_dir:$PATH CHART_DIR=$3 OCM_DIR=$4 "$ROOT/hack/ocm-component.sh" "$version" "${5:-$IMAGE_PUSHED}" "$tmp/ctf" >/dev/null
   # From the kind network: the chart's global access names the registry the
   # way the ocm-controller reaches it.
   chmod -R a+rX "$tmp"

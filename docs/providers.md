@@ -132,7 +132,7 @@ An org, or one of its accounts, gets your events by binding your APIExport, as i
 
 ## The sample provider
 
-`test/sample-provider` and `internal/sampleprovider` are a complete provider that does exactly the steps above, and is what `test/provider-e2e.sh` runs against. Install it with:
+`test/sample-provider` and `internal/sampleprovider` are a complete provider that does exactly the steps above, and is what `test/provider-e2e.sh` runs against. It is a binary and an image of its own, the Dockerfile's `sample-provider` target, and not part of a release: its `/emit` endpoint publishes as the provider for anyone who can reach it. Install it with:
 
 ```sh
 SAMPLE_PROVIDER=1 ./hack/install.sh

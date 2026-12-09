@@ -37,7 +37,6 @@ spec:
           image: {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
-            - sample-provider
             - --kcp-kubeconfig=/kcp/kubeconfig
             - --eventing-export-path={{ .Values.eventingExportPath }}
             - --service-account=$(POD_NAMESPACE)/{{ .Release.Name }}
