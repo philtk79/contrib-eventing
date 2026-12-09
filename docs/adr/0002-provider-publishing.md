@@ -89,10 +89,12 @@ It describes what is built.
    2. **Type.** `type` must be one of the declared types and must not start with `io.platform-mesh.`. Otherwise 403.
    3. **Org and account.** `pmorg` is required (400). `pmaccount`, if present, must be a non-empty string (400). `pmorg`, and `pmaccount` if present, must be allowed by a binding as in 4. Otherwise 403.
    4. **Source.** The ingress sets `source` to `platform-mesh.io/providers/<cluster>/<apiExport>`. Any `source` the provider sent is replaced.
-   5. **Before sync.** Until its watches have synced, the ingress answers 503, so senders retry. A 403 for a provider that is only not known yet would drop its events.
+   5. **Before sync.** Until its watches have synced, the ingress answers 503, so senders retry. A 403 for a provider that is only not known yet would drop its events. Right after a restart the informers count as synced before any shard is connected, so the ingress also waits until it has seen an APIBinding of the providers export: every workspace with an EventPublisher has one.
    6. **Declarations that changed.** A declaration whose spec changed since the controller last looked at it (`status.observedGeneration` behind `metadata.generation`) is not accepted. A provider can't widen its types and send them before the controller has checked them.
 
-   Order of the checks: token (401), synced (503), declaration and sender (403), the event parses (400), type (403), `pmorg` (400), `pmaccount` (400), org and account (403).
+   7. **Size.** A body over 1 MiB gets 413, before it is parsed. NATS takes about that much per message, so a larger event couldn't be delivered anyway.
+
+   Order of the checks: token (401), size (413), synced (503), declaration and sender (403), the event parses (400), type (403), `pmorg` (400), `pmaccount` (400), org and account (403).
 
    The platform's adapters keep posting to `/` exactly as today. Provider ServiceAccounts are rejected there, and adapter ServiceAccounts are rejected under `/providers/`.
 

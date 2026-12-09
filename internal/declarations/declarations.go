@@ -16,7 +16,9 @@ import (
 	"go.platform-mesh.io/golang-commons/logger"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
@@ -28,6 +30,8 @@ import (
 // clusterAnnotation holds the logical cluster of an object that kcp serves
 // through a virtual workspace.
 const clusterAnnotation = "kcp.io/cluster"
+
+var apiBindingGVK = schema.GroupVersionKind{Group: "apis.kcp.io", Version: "v1alpha2", Kind: "APIBinding"}
 
 // Declaration is what the ingress needs of an EventPublisher.
 type Declaration struct {
@@ -46,9 +50,10 @@ type Store struct {
 	EndpointSlice string
 	Log           *logger.Logger
 
-	mu     sync.RWMutex
-	byName map[string]Declaration // by cluster/name
-	synced func() bool
+	mu       sync.RWMutex
+	byName   map[string]Declaration // by cluster/name
+	bindings map[string]struct{}    // APIBindings of the providers export, by cluster/name
+	synced   func() bool
 }
 
 // New returns a Store that is not connected to kcp.
@@ -60,6 +65,7 @@ func New() *Store {
 
 func (s *Store) init() {
 	s.byName = map[string]Declaration{}
+	s.bindings = map[string]struct{}{}
 	s.synced = func() bool { return false }
 }
 
@@ -86,8 +92,22 @@ func (s *Store) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	binding := &unstructured.Unstructured{}
+	binding.SetGroupVersionKind(apiBindingGVK)
+	bindingInf, err := provider.GetAggregateInformer(binding)
+	if err != nil {
+		return err
+	}
+	bindingReg, err := bindingInf.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+		AddFunc:    s.setBinding,
+		UpdateFunc: func(_, o any) { s.setBinding(o) },
+		DeleteFunc: s.deleteBinding,
+	})
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
-	s.synced = reg.HasSynced
+	s.synced = func() bool { return reg.HasSynced() && bindingReg.HasSynced() && s.hasBindings() }
 	s.mu.Unlock()
 	go func() {
 		if err := provider.Start(ctx, nil); err != nil {
@@ -140,6 +160,41 @@ func (s *Store) set(obj any) {
 	}
 	s.mu.Lock()
 	s.byName[cluster+"/"+ep.Name] = d
+	s.mu.Unlock()
+}
+
+// hasBindings guards HasSynced. The informers count as synced while they have
+// no shards yet, right after a restart. Every workspace with an EventPublisher
+// has bound the providers export, so seeing no binding means the shards aren't
+// there yet, or there is no provider whose events could be dropped.
+func (s *Store) hasBindings() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.bindings) > 0
+}
+
+// setBinding only counts the APIBinding: any binding the virtual workspace
+// shows means its shard is connected.
+func (s *Store) setBinding(obj any) {
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	s.bindings[u.GetAnnotations()[clusterAnnotation]+"/"+u.GetName()] = struct{}{}
+	s.mu.Unlock()
+}
+
+func (s *Store) deleteBinding(obj any) {
+	if t, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
+		obj = t.Obj
+	}
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	delete(s.bindings, u.GetAnnotations()[clusterAnnotation]+"/"+u.GetName())
 	s.mu.Unlock()
 }
 

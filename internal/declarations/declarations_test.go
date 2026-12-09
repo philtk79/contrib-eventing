@@ -13,6 +13,7 @@ import (
 	providersv1alpha1 "github.com/platform-mesh/contrib-eventing/api/providers/v1alpha1"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	toolscache "k8s.io/client-go/tools/cache"
 )
 
@@ -65,6 +66,33 @@ func TestStore(t *testing.T) {
 	s.delete(toolscache.DeletedFinalStateUnknown{Obj: publisher(1, 1, metav1.ConditionTrue)})
 	_, ok = s.Get("prov1", "pub")
 	assert.False(t, ok)
+}
+
+func binding(cluster, name string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(apiBindingGVK)
+	u.SetName(name)
+	u.SetAnnotations(map[string]string{clusterAnnotation: cluster})
+	return u
+}
+
+func TestHasBindings(t *testing.T) {
+	s := New()
+	assert.False(t, s.hasBindings(), "no shard connected yet")
+
+	s.setBinding(binding("prov1", "providers"))
+	s.setBinding(binding("prov2", "providers"))
+	s.setBinding(binding("prov1", "providers"))
+	assert.True(t, s.hasBindings())
+
+	s.deleteBinding(binding("prov1", "providers"))
+	assert.True(t, s.hasBindings())
+	s.deleteBinding(toolscache.DeletedFinalStateUnknown{Obj: binding("prov2", "providers")})
+	assert.False(t, s.hasBindings())
+
+	s.setBinding("not a binding")
+	s.deleteBinding("not a binding")
+	assert.False(t, s.hasBindings())
 }
 
 func TestStoreIgnoresObjectsWithoutCluster(t *testing.T) {
