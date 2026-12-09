@@ -54,4 +54,6 @@ ship_image() {
 }
 
 ship_image eventing "$IMAGE_TAGGED"
+# Used by 60-deploy.sh.
+# shellcheck disable=SC2034
 IMAGE_DIGEST=$SHIPPED_DIGEST

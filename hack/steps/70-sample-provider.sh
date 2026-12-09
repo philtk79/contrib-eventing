@@ -11,6 +11,8 @@ SAMPLE_EXPORT=sample.provider.example.io
 
 # Its own image, from the Dockerfile's sample-provider target: the eventing
 # image ships no test code.
+# source_hash is from 50-image.sh.
+# shellcheck disable=SC2154
 sample_source_hash=$({
   echo "$source_hash"
   cd "$ROOT" && find test/sample-provider -name '*.go' -type f -print0 | sort -z | xargs -0 sha256sum
