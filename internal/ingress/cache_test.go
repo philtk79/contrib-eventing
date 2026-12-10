@@ -54,6 +54,25 @@ func TestCachingAuthenticatorExpiry(t *testing.T) {
 	assert.Equal(t, 2, next.calls["a"])
 }
 
+func TestCachingAuthenticatorStopsAtTheTokensExpiry(t *testing.T) {
+	c, next, now := newTestCache(10)
+	soon := newSigner(t, "k1").token(t, "contrib-eventing", now.Add(20*time.Second))
+	late := newSigner(t, "k1").token(t, "contrib-eventing", now.Add(time.Hour))
+	next.fakeAuth[soon], next.fakeAuth[late] = "user-soon", "user-late"
+	for _, tok := range []string{soon, late} {
+		_, err := c.Authenticate(context.Background(), tok)
+		require.NoError(t, err)
+	}
+
+	*now = now.Add(20 * time.Second)
+	for _, tok := range []string{soon, late} {
+		_, err := c.Authenticate(context.Background(), tok)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 2, next.calls[soon], "reviewed again at its exp")
+	assert.Equal(t, 1, next.calls[late], "cached for the TTL")
+}
+
 func TestCachingAuthenticatorDoesNotCacheFailures(t *testing.T) {
 	c, next, _ := newTestCache(10)
 	for range 2 {
