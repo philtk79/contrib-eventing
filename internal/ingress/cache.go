@@ -31,6 +31,9 @@ type CachingAuthenticator struct {
 	inflight singleflight.Group
 }
 
+// reviewTimeout bounds a review that no single caller's context bounds.
+const reviewTimeout = 10 * time.Second
+
 type cacheEntry struct {
 	user    string
 	expires time.Time
@@ -58,14 +61,33 @@ func (c *CachingAuthenticator) Authenticate(ctx context.Context, token string) (
 	c.mu.Unlock()
 
 	// Not holding the lock here, so reviews of different tokens run in
-	// parallel; concurrent misses for the same token share one review.
-	v, err, _ := c.inflight.Do(string(key[:]), func() (any, error) {
-		return c.next.Authenticate(ctx, token)
+	// parallel; concurrent misses for the same token share one review. It
+	// doesn't run on the context of the caller that started it: the others
+	// wait for it too, and that caller hanging up must not fail theirs.
+	review := c.inflight.DoChan(string(key[:]), func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reviewTimeout)
+		defer cancel()
+		user, err := c.next.Authenticate(ctx, token)
+		if err == nil {
+			c.store(key, token, user)
+		}
+		return user, err
 	})
-	if err != nil {
-		return "", err
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-review:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		return res.Val.(string), nil
 	}
-	user := v.(string)
+}
+
+// store caches a successful review. It runs as part of the review, so the
+// result is kept even if every caller waiting for it hung up.
+func (c *CachingAuthenticator) store(key [sha256.Size]byte, token, user string) {
+	_ = token // for the expiry, next commit
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -74,7 +96,6 @@ func (c *CachingAuthenticator) Authenticate(ctx context.Context, token string) (
 		c.evict(now)
 	}
 	c.entries[key] = cacheEntry{user: user, expires: now.Add(c.ttl)}
-	return user, nil
 }
 
 // evict drops all expired entries; if none were expired it drops the one that

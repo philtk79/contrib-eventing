@@ -156,6 +156,27 @@ func TestJWTPrecheckWithoutKeys(t *testing.T) {
 	}
 }
 
+func TestJWTPrecheckFetchOutlivesTheCaller(t *testing.T) {
+	cluster := newSigner(t, "k1")
+	f := newPrecheck(nil, cluster.public())
+	fetch := f.p.fetch
+	f.p.fetch = func(ctx context.Context) (*jose.JSONWebKeySet, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return fetch(ctx)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	tok := cluster.token(t, "contrib-eventing", f.now.Add(time.Hour))
+	f.next.fakeAuth[tok] = "system:serviceaccount:ns:sa"
+	_, _ = f.p.Authenticate(ctx, tok)
+
+	f.p.mu.Lock()
+	defer f.p.mu.Unlock()
+	assert.NotNil(t, f.p.keys, "the keys were fetched although the caller had hung up")
+}
+
 func TestFetchJWKS(t *testing.T) {
 	cluster := newSigner(t, "k1")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -185,6 +206,47 @@ func (b *blockingAuth) Authenticate(context.Context, string) (string, error) {
 	b.calls.Add(1)
 	<-b.release
 	return "user", nil
+}
+
+// ctxAuth holds every review until release is closed, then reports whether
+// its context was still alive.
+type ctxAuth struct {
+	once    sync.Once
+	started chan struct{}
+	release chan struct{}
+}
+
+func (a *ctxAuth) Authenticate(ctx context.Context, _ string) (string, error) {
+	a.once.Do(func() { close(a.started) })
+	<-a.release
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return "user", nil
+}
+
+func TestCachingAuthenticatorReviewOutlivesTheCaller(t *testing.T) {
+	next := &ctxAuth{started: make(chan struct{}), release: make(chan struct{})}
+	c := NewCachingAuthenticator(next, time.Minute, 10)
+
+	first, hangUp := context.WithCancel(context.Background())
+	firstErr := make(chan error)
+	go func() {
+		_, err := c.Authenticate(first, "a")
+		firstErr <- err
+	}()
+	<-next.started
+	second := make(chan error)
+	go func() {
+		user, err := c.Authenticate(context.Background(), "a")
+		assert.Equal(t, "user", user)
+		second <- err
+	}()
+
+	hangUp()
+	assert.ErrorIs(t, <-firstErr, context.Canceled, "the caller that hung up returns at once")
+	close(next.release)
+	assert.NoError(t, <-second, "the other caller still gets the review")
 }
 
 func TestCachingAuthenticatorSharesConcurrentMisses(t *testing.T) {

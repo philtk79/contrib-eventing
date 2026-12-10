@@ -128,7 +128,9 @@ func (p *JWTPrecheck) refresh(ctx context.Context, now time.Time) {
 		return
 	}
 	p.lastAttempt = now
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// Not the caller's context alone: a caller that hangs up mid-fetch would
+	// fail it, and unknown key ids would then wait minRefetch for everyone.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	keys, err := p.fetch(ctx)
 	if err != nil {
