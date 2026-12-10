@@ -51,9 +51,12 @@ func (f *fakeDeclarations) Owner(typ string) (string, bool) {
 }
 
 type fakeBindings struct {
-	allowed map[string]bool // provider cluster/export/org[/account]
-	synced  bool
+	providers map[string]bool
+	allowed   map[string]bool // provider cluster/export/org[/account]
+	synced    bool
 }
+
+func (f *fakeBindings) IsProvider(cluster string) bool { return f.providers[cluster] }
 
 func (f *fakeBindings) Allowed(cluster, export, org, account string) bool {
 	key := cluster + "/" + export + "/" + org
@@ -85,7 +88,7 @@ func newProviderFixture() *providerFixture {
 			"prov2/pub": {Ready: true, ServiceAccounts: []string{"providers/sample", "providers/other"}, APIExport: "other.example.io", Types: []string{"io.other.ping"}},
 			"prov3/pub": {Ready: false, ServiceAccounts: []string{"providers/sample"}, APIExport: "sample.example.io", Types: []string{"io.example.ping"}},
 		}},
-		bindings: &fakeBindings{synced: true, allowed: map[string]bool{
+		bindings: &fakeBindings{synced: true, providers: map[string]bool{"prov1": true, "prov2": true, "prov3": true}, allowed: map[string]bool{
 			"prov1/sample.example.io/acme":  true,
 			"prov2/other.example.io/globex": true,
 			"prov3/sample.example.io/acme":  true,
@@ -211,6 +214,7 @@ func TestProviderTypeOfAnotherProvider(t *testing.T) {
 		Types: []string{"io.example.ping", "io.copy.own"}, Created: time.Unix(100, 0),
 	}
 	f.bindings.allowed["prov4/copy.example.io/acme"] = true
+	f.bindings.providers["prov4"] = true
 
 	assert.Equal(t, http.StatusForbidden, f.do(t, send{"/providers/prov4/pub", "other", "io.example.ping", "acme", "", ""}).Code)
 	assert.Equal(t, http.StatusAccepted, f.do(t, send{"/providers/prov4/pub", "other", "io.copy.own", "acme", "", ""}).Code, "its own type")
@@ -229,6 +233,18 @@ func TestProviderSameServiceAccountInTwoDeclarations(t *testing.T) {
 	require.Len(t, f.forwarded, 2)
 	assert.Equal(t, "platform-mesh.io/providers/prov2/other.example.io", f.forwarded[0].Source())
 	assert.Equal(t, "platform-mesh.io/providers/prov1/sample.example.io", f.forwarded[1].Source())
+}
+
+// A workspace that stopped being a provider's can still write Ready=True into
+// its EventPublisher's status; the ingress doesn't take its word for it.
+func TestProviderNoLongerAProvider(t *testing.T) {
+	f := newProviderFixture()
+	ok := send{path: "/providers/prov1/pub", token: "sample", typ: "io.example.ping", org: "acme"}
+	require.Equal(t, http.StatusAccepted, f.do(t, ok).Code)
+
+	delete(f.bindings.providers, "prov1")
+	assert.Equal(t, http.StatusForbidden, f.do(t, ok).Code)
+	assert.Len(t, f.forwarded, 1)
 }
 
 func TestProviderNotSynced(t *testing.T) {

@@ -32,8 +32,10 @@ type Declarations interface {
 	HasSynced() bool
 }
 
-// Bindings knows which orgs bound a provider.
+// Bindings knows which workspaces are providers and which orgs bound them.
 type Bindings interface {
+	// IsProvider reports whether the workspace is a provider workspace.
+	IsProvider(cluster string) bool
 	// Allowed reports whether the org bound the APIExport apiExport of the
 	// provider workspace.
 	Allowed(providerCluster, apiExport, org, account string) bool
@@ -70,7 +72,11 @@ func (h *Handler) serveProvider(w http.ResponseWriter, r *http.Request, sender, 
 	decl, found := h.Providers.Declarations.Get(cluster, name)
 	sa := serviceAccountName(sender)
 	ns, _, _ := strings.Cut(sa, "/")
-	if !found || !decl.Ready || sa == "" || !slices.Contains(decl.ServiceAccounts, sa) || slices.Contains(h.Providers.DeniedNamespaces, ns) {
+	// Ready is status, which the admin of the provider's workspace can write
+	// too. So the ingress checks itself what it can: here that the workspace
+	// is still a provider's, below the types and their owner.
+	if !found || !decl.Ready || !h.Providers.Bindings.IsProvider(cluster) || sa == "" ||
+		!slices.Contains(decl.ServiceAccounts, sa) || slices.Contains(h.Providers.DeniedNamespaces, ns) {
 		// One answer for all three, so a sender learns nothing about other
 		// providers' declarations.
 		h.Log.Info().Str("sender", sender).Str("cluster", cluster).Str("publisher", name).Msg("rejected sender")
