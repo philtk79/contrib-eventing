@@ -30,7 +30,9 @@ spec:
     matchLabels: {app: nats}
   template:
     metadata:
-      labels: {app: nats}
+      # app selects; the others are what the official NATS chart sets, which
+      # the chart's NetworkPolicy selects by default.
+      labels: {app: nats, app.kubernetes.io/name: nats, app.kubernetes.io/component: nats}
     spec:
       containers:
         - name: nats

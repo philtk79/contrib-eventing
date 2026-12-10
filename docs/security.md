@@ -203,7 +203,7 @@ These protections depend on the cluster around eventing. The chart checks that c
 | `allowPlainHTTPSinks` | `false` | Allows `http://` sinks |
 | `httpRoute.enabled` | `false` | Exposes the ingress through the Gateway, with the host admission policy |
 | `providers.deniedNamespaces` | empty | Namespaces whose ServiceAccounts never publish for a provider, on top of the built-in ones |
-| `nats.namespace`, `nats.podLabels`, `nats.port` | `nats-io`, NATS' labels, `4222` | Where the NATS NetworkPolicy applies |
+| `nats.namespace`, `nats.podLabels`, `nats.port`, `nats.clusterPort` | `nats-io`, the labels of the official NATS chart, `4222`, `6222` | Where the NATS NetworkPolicy applies |
 | `core.kubeconfigSecret` | — | Without it, providers can't publish at all |
 
 The local setup (`hack/`) turns on the route and plain-http sinks for the demo. Production shouldn't.

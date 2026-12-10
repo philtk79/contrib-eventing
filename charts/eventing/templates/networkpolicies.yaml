@@ -73,7 +73,8 @@ spec:
 ---
 # NATS has no authentication, so anyone who reaches it could read every org's
 # events, write events into the stream past our ingress, or delete it. Only the
-# JetStream channel's controller and dispatcher may connect. Shipped with the
+# JetStream channel's controller and dispatcher may connect, and the NATS
+# servers to each other's cluster port. Shipped with the
 # chart so the protection doesn't depend on an install step.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -97,3 +98,9 @@ spec:
             matchLabels: {messaging.knative.dev/channel: nats-jetstream-channel}
       ports:
         - {port: {{ .Values.nats.port }}}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- toYaml .Values.nats.podLabels | nindent 14 }}
+      ports:
+        - {port: {{ .Values.nats.clusterPort }}}

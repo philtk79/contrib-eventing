@@ -65,8 +65,13 @@ knative:
 # the namespace is missing.
 nats:
   namespace: nats-io
-  podLabels: {app: nats}
+  # The labels the official NATS chart gives its server pods.
+  podLabels:
+    app.kubernetes.io/name: nats
+    app.kubernetes.io/component: nats
   port: 4222
+  # Clustered NATS servers route to each other on this port.
+  clusterPort: 6222
 
 # Runtime namespaces whose ServiceAccounts can't publish for providers, because
 # they are shared, on top of the built-in ones (kube-system, kube-public,
