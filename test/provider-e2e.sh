@@ -91,6 +91,10 @@ url=$(provider get "$publisher" sample -o jsonpath='{.status.url}')
 [[ $(provider get "$publisher" sample -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}') == True ]] &&
   pass "EventPublisher Ready" || fail "EventPublisher not Ready"
 [[ $url == "$INGRESS_URL/providers/$SAMPLE_CLUSTER/sample" ]] && pass "status.url is $url" || fail "status.url: $url"
+# Type ownership relies on types never changing.
+out=$(provider patch "$publisher" sample --type=merge -p '{"spec":{"types":["io.example.sample.other.v1alpha1"]}}' 2>&1) &&
+  fail "spec.types could be changed" ||
+  { grep -q "types can't be changed" <<<"$out" && pass "spec.types can't be changed" || fail "patching spec.types: $out"; }
 [[ $(org get apibinding "$EXPORT" -o jsonpath='{.status.phase}') == Bound ]] &&
   pass "$ORG bound $EXPORT" || fail "$ORG has not bound $EXPORT"
 
