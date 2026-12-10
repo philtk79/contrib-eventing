@@ -16,6 +16,7 @@ import (
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	"github.com/spf13/cobra"
 
+	"github.com/platform-mesh/contrib-eventing/internal/claims"
 	"github.com/platform-mesh/contrib-eventing/internal/config"
 	"github.com/platform-mesh/contrib-eventing/internal/coreindex"
 	"github.com/platform-mesh/contrib-eventing/internal/declarations"
@@ -116,9 +117,13 @@ func startProviders(ctx context.Context, cfg config.IngressConfig) *ingress.Prov
 	if err := decls.Start(ctx); err != nil {
 		log.Fatal().Err(err).Msg("unable to watch EventPublishers")
 	}
+	owners := &claims.Index{}
+	if err := owners.Start(ctx, kcpCfg); err != nil {
+		log.Fatal().Err(err).Msg("unable to watch EventTypeClaims")
+	}
 	index := &coreindex.Index{Config: coreCfg, EndpointSlice: cfg.CoreEndpointSlice, Log: log}
 	if err := index.Start(ctx); err != nil {
 		log.Fatal().Err(err).Msg("unable to watch the core export")
 	}
-	return &ingress.Providers{Declarations: decls, Bindings: index, DeniedNamespaces: config.DeniedNamespaces(cfg.ProviderDeniedNamespaces)}
+	return &ingress.Providers{Declarations: decls, Claims: owners, Bindings: index, DeniedNamespaces: config.DeniedNamespaces(cfg.ProviderDeniedNamespaces)}
 }

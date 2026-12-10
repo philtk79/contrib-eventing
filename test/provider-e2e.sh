@@ -91,6 +91,12 @@ url=$(provider get "$publisher" sample -o jsonpath='{.status.url}')
 [[ $(provider get "$publisher" sample -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}') == True ]] &&
   pass "EventPublisher Ready" || fail "EventPublisher not Ready"
 [[ $url == "$INGRESS_URL/providers/$SAMPLE_CLUSTER/sample" ]] && pass "status.url is $url" || fail "status.url: $url"
+owner=$(admin get eventtypeclaim "$TYPE" -o jsonpath='{.spec.owner}' 2>&1)
+[[ $owner == "$SAMPLE_CLUSTER" ]] && pass "$TYPE is claimed for the provider" || fail "owner of $TYPE: $owner"
+active() { [[ $(admin get eventtypeclaim "$TYPE" -o jsonpath='{.status.ownerActive}') == true ]]; }
+wait_for "the claim's owner to show active" 60 active
+admin get eventtypeclaims | head -1 | grep -q "OWNER ACTIVE *CONFLICTS *AGE" &&
+  pass "kubectl get eventtypeclaims shows the owner and the conflicts" || fail "columns: $(admin get eventtypeclaims | head -1)"
 # Type ownership relies on types never changing.
 out=$(provider patch "$publisher" sample --type=merge -p '{"spec":{"types":["io.example.sample.other.v1alpha1"]}}' 2>&1) &&
   fail "spec.types could be changed" ||
@@ -165,6 +171,17 @@ within 30 refused && pass "403 after the org unbound" || fail "not 403 after the
 bind_sample
 accepted() { [[ $(emit "$ORG") == 202 ]]; }
 within 60 accepted && pass "202 after the org bound again" || fail "not 202 after the bind: $(emit "$ORG")"
+
+log "An operator takes the type away and gives it back"
+ready() { provider get "$publisher" sample -o jsonpath="{.status.conditions[?(@.type==\"Ready\")].$1}"; }
+admin patch eventtypeclaim "$TYPE" --type=merge -p '{"spec":{"owner":""}}' >/dev/null
+within 30 refused && pass "403 while $TYPE has no owner" || fail "not 403 without an owner: $(emit "$ORG")"
+conflict() { [[ $(ready reason) == TypeConflict ]]; }
+within 90 conflict && pass "the EventPublisher shows TypeConflict: $(ready message)" || fail "EventPublisher: $(ready reason)"
+admin patch eventtypeclaim "$TYPE" --type=merge -p "{\"spec\":{\"owner\":\"$SAMPLE_CLUSTER\"}}" >/dev/null
+within 60 accepted && pass "202 once the operator gave the type back" || fail "not 202 after giving it back: $(emit "$ORG")"
+back() { [[ $(ready status) == True ]]; }
+within 90 back && pass "the EventPublisher is Ready again" || fail "EventPublisher: $(ready reason)"
 
 log "Many events in a row"
 start=$SECONDS bad=0

@@ -143,7 +143,7 @@ What each rule protects against:
 - **Declaration and ServiceAccount (3).** Only the accounts a provider named may speak for it. Naming another provider's ServiceAccount only lets that account send *as you*, never the other way round. The ingress checks the controller's verdict: a declaration whose `spec` changed after the controller last looked at it doesn't count. So a provider can't add something to its declaration and use it before the controller has checked it.
 - **Denied namespaces (3).** Anyone who can create a ServiceAccount in a shared namespace could take a name a provider declared. ServiceAccounts in `kube-system`, `kube-public`, `kube-node-lease`, `default`, `knative-eventing`, `nats-io` and `flux-system` never publish for a provider. The operator can add to the list with `providers.deniedNamespaces`; the built-in namespaces stay denied. `platform-mesh-system` is not on it, see [what is still open](#what-is-still-open).
 - **Reserved types (5).** `io.platform-mesh.*` belongs to the platform's own events. The check ignores case, dots and dashes, so `io.platform-mesh-iam.…` and `IO.PlatformMesh.…` are refused too.
-- **Type owner (6).** A type belongs to the provider whose EventPublisher declared it first, by creation time. Without this, provider B could declare provider A's type and send events that subscribers take for A's. `spec.types` can't be changed after creation, so an old EventPublisher can't take a type over later. The controller also marks the later declaration `TypeConflict`, but the ingress doesn't rely on that status and checks the owner itself.
+- **Type owner (6).** A type belongs to the provider workspace that declared it first. Without this, provider B could declare provider A's type and send events that subscribers take for A's. The controller records the owner in an `EventTypeClaim` named after the type, in eventing's workspace, when it first accepts a declaration of the type. If another provider workspace declares the type too at that point, the claim gets no owner and nobody may send the type until an operator assigns it. The controller never changes an owner and never deletes a claim. So the type stays with its owner while the owner replaces its EventPublishers, or has none for a while: B can't take it by declaring it and waiting. `spec.types` can't be changed after creation. The controller marks B's declaration `TypeConflict`, but the ingress doesn't rely on that status: it checks the claim itself, answers 403 for a type with another owner or none, and 503 for a type without a claim. See [type claims](#type-claims) for how an operator assigns a type.
 - **Org and account binding (8).** An org only gets a provider's events if it chose to use that provider. The bindings are read live through the core export and are facts the provider can't change. An unbind takes effect in well under a second.
 - **Source (9).** Subscribers can tell providers apart by `source`, and can pin it with `filter.sources` (section 6).
 
@@ -219,7 +219,7 @@ An event is "faked" if a subscriber gets something that looks like it came from 
 | Post as one of the platform's adapters | Only the adapters' own ServiceAccounts may post to `/`. Their tokens exist only inside the adapter pods (but see F2 under [what is still open](#what-is-still-open)) |
 | Post as another provider | A provider's path only accepts the ServiceAccounts that provider listed. Listing someone else's ServiceAccount only lets *them* send as *you* |
 | Send a platform event type, such as `membership.granted` | `io.platform-mesh.*` and anything that looks like it is refused for every provider, in the controller and in the ingress |
-| Send another provider's event type | A type belongs to the provider that declared it first. The ingress refuses it from anyone else |
+| Send another provider's event type | A type belongs to the provider that declared it first, as its claim records. The ingress refuses it from anyone else |
 | Pretend to be another sender through `source` | The ingress overwrites `source` for every provider event. A subscriber can pin it with `filter.sources` |
 | Skip the ingress and post to the broker, the channel or NATS | NetworkPolicies let only the ingress reach the broker, and nothing but Knative reach NATS. `helm test` proves this on every install (but see F1) |
 | Answer a delivered event with a forged one | Replies are blocked at the broker ingress, so they never reach anyone |
@@ -298,6 +298,38 @@ Provider events get 503 until the state has loaded, so senders retry and nothing
 
 **Does eventing weaken the rest of the platform?**
 It adds no rights to other components and changes nothing in them. Its own kcp connection to the core export can do more than eventing uses (see the [architecture](architecture.md#known-gaps)). Its ClusterRoleBinding lets the ingress create TokenReviews, and nothing else.
+
+## Type claims
+
+Each event type a provider declared has an `EventTypeClaim` in eventing's workspace, named after the type. Only eventing's workspace binds the export with claims, so providers can't see or change them. Platform admins with access to that workspace can.
+
+```
+$ kubectl get eventtypeclaims
+NAME                              OWNER              OWNER ACTIVE   CONFLICTS   AGE
+io.example.sample.ping.v1alpha1   2abc9x7k1mq4z8re   true           1           12d
+io.other.thing.v1                                    false          2           3d
+io.third.thing.v1                 7pq3m0r9x2kd5tna   false          0           40d
+```
+
+- **OWNER** is the logical cluster of the provider workspace that owns the type. Empty means nobody owns it: two provider workspaces declared the type before either had a claim, or an operator took it away.
+- **OWNER ACTIVE** is whether that workspace is still a provider's. A claim whose owner is not only blocks the type, for example after the owner's workspace was deleted and made anew with another id.
+- **CONFLICTS** counts the EventPublishers in other provider workspaces that declare the type and are refused with `TypeConflict`. `-o wide` lists them as `workspace/eventPublisher`, `-o yaml` shows since when.
+
+The controller rewrites the status every 30 seconds. It creates a claim when a type is first declared: for the provider workspace that declared it if no other one declares it, and without an owner if one does. It never changes an owner and never deletes a claim. That is up to an operator:
+
+- **Assign or hand over** a type by setting the owner to a workspace's logical cluster: `kubectl patch eventtypeclaim <type> --type=merge -p '{"spec":{"owner":"<cluster>"}}'`.
+- **Take it away** by setting the owner to `""`. Nobody may send the type until it is assigned again.
+- **Forget** a type by deleting its claim. The next declaration claims it anew by the same rule, so this only makes sense once no EventPublisher declares the type any more, or only one.
+
+Within a minute the EventPublishers show the new state; the ingress follows within seconds.
+
+OWNER and CONFLICTS show logical clusters, since that is all eventing sees of a provider workspace. To see which workspace that is, list the workspaces in `root:providers`:
+
+```
+$ kubectl get workspaces -o custom-columns=NAME:.metadata.name,CLUSTER:.spec.cluster
+NAME                                   CLUSTER
+sample-provider-qy1v5rqq173iunm1       2abc9x7k1mq4z8re
+```
 
 ## What is still open
 

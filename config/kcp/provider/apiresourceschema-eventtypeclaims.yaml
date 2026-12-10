@@ -1,0 +1,127 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261210-dc55d47.eventtypeclaims.eventing.platform-mesh.io
+spec:
+  group: eventing.platform-mesh.io
+  names:
+    kind: EventTypeClaim
+    listKind: EventTypeClaimList
+    plural: eventtypeclaims
+    singular: eventtypeclaim
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.owner
+      name: Owner
+      type: string
+    - jsonPath: .status.ownerActive
+      name: Owner Active
+      type: boolean
+    - jsonPath: .status.conflictCount
+      name: Conflicts
+      type: integer
+    - jsonPath: .status.conflictList
+      name: All Conflicts
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      description: |-
+        EventTypeClaim records which provider workspace owns an event type. It is
+        named after the type. The controller creates it when a provider workspace
+        first declares the type: owned by that workspace if it is the only one that
+        declares it, without an owner if others do too. It never changes the owner
+        and never deletes a claim: the type stays with its owner even while the
+        owner has no EventPublisher for it, so no one can take it over by waiting.
+        Only a platform operator changes the owner. Deleting a claim forgets the
+        type; the controller then claims it anew by the same rule.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: EventTypeClaimSpec says who owns the event type the claim is
+            named after.
+          properties:
+            owner:
+              description: |-
+                Owner is the logical cluster of the provider workspace that owns the
+                type. Only its EventPublishers may declare the type, and only its
+                events of the type reach subscribers. Empty means nobody: the type was
+                contested when it was first declared, or an operator released it. A
+                platform operator assigns, hands over or releases the type by setting
+                it.
+              type: string
+          type: object
+        status:
+          description: |-
+            EventTypeClaimStatus shows whether the claim is in use and who else wants
+            the type. The controller rewrites it from the current EventPublishers.
+          properties:
+            conflictCount:
+              description: ConflictCount is how many Conflicts there are.
+              type: integer
+            conflictList:
+              description: |-
+                ConflictList is Conflicts as workspace/eventPublisher, comma separated,
+                for kubectl get -o wide.
+              type: string
+            conflicts:
+              description: |-
+                Conflicts are the EventPublishers of other provider workspaces that
+                declare the type, oldest first.
+              items:
+                description: |-
+                  Conflict is an EventPublisher of another provider workspace that declares
+                  the claimed type, and is refused with TypeConflict for it.
+                properties:
+                  eventPublisher:
+                    description: EventPublisher is its name.
+                    type: string
+                  since:
+                    description: Since is when the EventPublisher was created.
+                    format: date-time
+                    type: string
+                  workspace:
+                    description: Workspace is the logical cluster of the EventPublisher.
+                    type: string
+                required:
+                - eventPublisher
+                - since
+                - workspace
+                type: object
+              type: array
+            ownerActive:
+              description: |-
+                OwnerActive is whether the owner is still a provider workspace. A claim
+                whose owner is not only blocks the type; an operator may release it.
+              type: boolean
+          required:
+          - conflictCount
+          - ownerActive
+          type: object
+      required:
+      - spec
+      type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

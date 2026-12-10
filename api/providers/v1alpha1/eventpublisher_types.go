@@ -36,11 +36,14 @@ type EventPublisherSpec struct {
 	// io.platform-mesh., which is reserved for the platform. Use names under
 	// the provider's own domain.
 	//
-	// A type belongs to the provider whose EventPublisher declared it first,
-	// by creation time. Types can't be changed, so an old EventPublisher can't
-	// take over a type later: to send new types, create another one.
+	// A type belongs to the provider workspace that declared it first. The
+	// platform records that in an EventTypeClaim named after the type, so
+	// types are lowercase names of dot-separated parts, like
+	// io.example.thing.created.v1. Types can't be changed: to send new types,
+	// create another EventPublisher.
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="types can't be changed; create another EventPublisher for new types"
 	Types []string `json:"types"`
 }

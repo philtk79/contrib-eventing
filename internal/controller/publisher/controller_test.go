@@ -228,13 +228,24 @@ func TestGrantsStartWaitsForTheIndex(t *testing.T) {
 	assert.Equal(t, []string{"eventing-providers-bind-prov1"}, grantNames(t, c), "nothing is removed before the providers are known")
 }
 
-type fakeOwners struct {
+// fakeClaims hands out types like the Keeper, without the declarations.
+type fakeClaims struct {
 	owners map[string]string
 	synced bool
 }
 
-func (f *fakeOwners) Owner(typ string) (string, bool) { o, ok := f.owners[typ]; return o, ok }
-func (f *fakeOwners) HasSynced() bool                 { return f.synced }
+func (f *fakeClaims) Claim(_ context.Context, cluster string, types []string) (string, string, error) {
+	for _, t := range types {
+		if o, ok := f.owners[t]; ok && o != cluster {
+			return t, o, nil
+		}
+	}
+	for _, t := range types {
+		f.owners[t] = cluster
+	}
+	return "", "", nil
+}
+func (f *fakeClaims) HasSynced() bool { return f.synced }
 
 func readyReason(t *testing.T, c ctrlruntimeclient.Client) (string, string) {
 	t.Helper()
@@ -248,7 +259,7 @@ func readyReason(t *testing.T, c ctrlruntimeclient.Client) (string, string) {
 }
 
 func TestReconcileTypeConflict(t *testing.T) {
-	owners := &fakeOwners{synced: true, owners: map[string]string{
+	claims := &fakeClaims{synced: true, owners: map[string]string{
 		"io.example.ping": "prov1",
 		"io.other.ping":   "prov2",
 	}}
@@ -256,7 +267,7 @@ func TestReconcileTypeConflict(t *testing.T) {
 
 	ep := publisher("io.example.ping")
 	c := fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(ep).WithStatusSubresource(ep).Build()
-	r := &Reconciler{Index: newFakeIndex("prov1"), Owners: owners, IngressURL: "http://ingress.example"}
+	r := &Reconciler{Index: newFakeIndex("prov1"), Claims: claims, IngressURL: "http://ingress.example"}
 	_, err := r.reconcile(context.Background(), c, "prov1", key)
 	require.NoError(t, err)
 	reason, url := readyReason(t, c)
@@ -271,8 +282,40 @@ func TestReconcileTypeConflict(t *testing.T) {
 	assert.Equal(t, "TypeConflict", reason)
 	assert.Empty(t, url)
 
+	// An accepted declaration claims its new types; a refused one claims none.
+	ep = publisher("io.example.ping", "io.example.new")
+	c = fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(ep).WithStatusSubresource(ep).Build()
+	_, err = r.reconcile(context.Background(), c, "prov1", key)
+	require.NoError(t, err)
+	assert.Equal(t, "prov1", claims.owners["io.example.new"])
+
+	// A type without an owner is refused, and says so.
+	claims.owners["io.example.ping"] = ""
+	ep = publisher("io.example.ping")
+	c = fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(ep).WithStatusSubresource(ep).Build()
+	_, err = r.reconcile(context.Background(), c, "prov1", key)
+	require.NoError(t, err)
+	got := &providersv1alpha1.EventPublisher{}
+	require.NoError(t, c.Get(context.Background(), key, got))
+	cond := meta.FindStatusCondition(got.Status.Conditions, "Ready")
+	require.NotNil(t, cond)
+	assert.Equal(t, "TypeConflict", cond.Reason)
+	assert.Contains(t, cond.Message, "has no owner")
+	ep = publisher("io.other.ping", "io.example.unclaimed")
+	c = fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(ep).WithStatusSubresource(ep).Build()
+	_, err = r.reconcile(context.Background(), c, "prov1", key)
+	require.NoError(t, err)
+	assert.NotContains(t, claims.owners, "io.example.unclaimed")
+
+	// A declaration turned away for another reason claims nothing.
+	ep = publisher("io.example.later", "io.platform-mesh.iam.user.created.v1alpha1")
+	c = fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(ep).WithStatusSubresource(ep).Build()
+	_, err = r.reconcile(context.Background(), c, "prov1", key)
+	require.NoError(t, err)
+	assert.NotContains(t, claims.owners, "io.example.later")
+
 	// Until the other declarations are known, no verdict.
-	owners.synced = false
+	claims.synced = false
 	ep = publisher("io.example.ping")
 	c = fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(ep).WithStatusSubresource(ep).Build()
 	res, err := r.reconcile(context.Background(), c, "prov1", key)

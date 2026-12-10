@@ -60,7 +60,8 @@ spec:
 
 - `serviceAccounts` are the accounts that may send in your name. Naming someone else's account only lets them send as you.
 - `types` must not start with `io.platform-mesh.`, nor with anything that reads the same when case, dots and dashes are ignored (`io.platform-mesh-iam.…`, `io.platformmesh.…`). Name your types under your own domain, as in the example.
-- A type belongs to the provider that declared it first, by the creation time of the EventPublisher. A later declaration of the same type in another workspace gets `TypeConflict`, and the ingress refuses that type from it. `types` can't be changed after creation, so an old declaration can't take a type later: for new types, create another EventPublisher.
+- A type belongs to the provider that declared it first. The platform records that in a claim, and the type stays yours: you can replace or delete and recreate your EventPublishers, and nobody else gets the type in the meantime. A declaration of the type in another workspace gets `TypeConflict`, and the ingress refuses that type from it. If two providers declare a new type at the same time, neither gets it until a platform operator decides. Only a platform operator can hand a type over or take it away. `types` can't be changed after creation: for new types, create another EventPublisher.
+- Types are lowercase names of dot-separated parts, like `io.example.thing.created.v1`: letters, digits and `-`, at most 253 characters.
 - `serviceAccounts` should be in a namespace of your own. ServiceAccounts in namespaces shared with the platform (`kube-system`, `default`, `knative-eventing`, `nats-io`, `flux-system` and the like, configurable) get `ServiceAccountNotAllowed`, because anyone who can create a ServiceAccount there could take the name. **Known gap:** `ManagedProvider` installs every provider into `platform-mesh-system` today, so that namespace is not denied by default, and there another provider's chart could create a ServiceAccount with a name you declared. Platform Mesh has to let providers run in namespaces of their own before eventing can close this.
 - You can have several EventPublishers, for example one per component.
 
@@ -79,7 +80,7 @@ status:
 | --- | --- |
 | `Accepted` | The ingress accepts events at `status.url` |
 | `ReservedType` | A type starts with `io.platform-mesh.` or a look-alike; `status.url` is empty |
-| `TypeConflict` | Another provider declared one of the types first; `status.url` is empty |
+| `TypeConflict` | Another provider owns one of the types, or it has no owner because another provider declared it too; `status.url` is empty. Ask a platform operator if it should be yours |
 | `ServiceAccountNotAllowed` | A ServiceAccount is in a shared namespace; `status.url` is empty |
 | `NotAProvider` | The workspace is not (any more) a provider workspace; `status.url` is empty |
 
@@ -123,9 +124,9 @@ Read the file on every request. `internal/publish` in this repository does, and 
 | 202 | Accepted. Delivery is at least once, like for every event |
 | 400 | The event doesn't parse, `pmorg` is missing, or `pmaccount` is empty |
 | 401 | No token, or the token is not valid for the audience `contrib-eventing` |
-| 403 | The sender is not listed in this declaration, the declaration is not Ready, the type is not declared or is reserved, or neither the org nor the account bound your APIExport, or the account is unknown or not in `pmorg` |
+| 403 | The sender is not listed in this declaration, the declaration is not Ready, the type is not declared, is reserved, belongs to another provider or has no owner, or neither the org nor the account bound your APIExport, or the account is unknown or not in `pmorg` |
 | 413 | The body is over 1 MiB, the most the broker's NATS takes per event. Don't retry |
-| 503 | The ingress has not loaded its state yet. Try again |
+| 503 | The ingress has not loaded its state yet, or not yet seen the claim of a type you just declared. Try again |
 | 5xx | Try again, with a delay |
 
 A 403 for the org changes as soon as the org binds or unbinds your APIExport: in a test that took well under a second.

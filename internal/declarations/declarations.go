@@ -44,8 +44,8 @@ type Declaration struct {
 	ServiceAccounts []string
 	APIExport       string
 	Types           []string
-	// Created is when the EventPublisher was created. The first declaration
-	// of a type owns it (see Owner).
+	// Created is when the EventPublisher was created. Of the declarations of
+	// a type nobody has claimed, the oldest gets it (see Declarers).
 	Created time.Time
 }
 
@@ -146,25 +146,33 @@ func (s *Store) Get(cluster, name string) (Declaration, bool) {
 	return d, ok
 }
 
-// Owner returns the workspace that owns the event type: the one whose
-// EventPublisher declared it first, by creation time, ties broken by
-// cluster/name. Types can't be changed after creation, so this is the first
-// declaration of the type, and no later edit can move it.
-func (s *Store) Owner(typ string) (string, bool) {
+// Declarer is an EventPublisher that declares a type.
+type Declarer struct {
+	Cluster, Name string
+	Created       time.Time
+}
+
+// Declarers returns the EventPublishers that declare the type, oldest first,
+// ties broken by cluster/name. Who owns a type is recorded in its
+// EventTypeClaim; the declarers decide who gets a type nobody has claimed.
+func (s *Store) Declarers(typ string) []Declarer {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var owner, ownerKey string
-	var ownerCreated time.Time
+	var out []Declarer
 	for key, d := range s.byName {
 		if !slices.Contains(d.Types, typ) {
 			continue
 		}
-		if ownerKey == "" || d.Created.Before(ownerCreated) || (d.Created.Equal(ownerCreated) && key < ownerKey) {
-			owner, _, _ = strings.Cut(key, "/")
-			ownerKey, ownerCreated = key, d.Created
-		}
+		cluster, name, _ := strings.Cut(key, "/")
+		out = append(out, Declarer{Cluster: cluster, Name: name, Created: d.Created})
 	}
-	return owner, ownerKey != ""
+	slices.SortFunc(out, func(a, b Declarer) int {
+		if c := a.Created.Compare(b.Created); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Cluster+"/"+a.Name, b.Cluster+"/"+b.Name)
+	})
+	return out
 }
 
 func (s *Store) set(obj any) {

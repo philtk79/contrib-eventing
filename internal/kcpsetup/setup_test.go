@@ -29,7 +29,7 @@ func TestObjects(t *testing.T) {
 	for _, o := range objs {
 		kinds = append(kinds, o.GetKind())
 	}
-	assert.Equal(t, []string{"APIResourceSchema", "APIResourceSchema", "APIExport", "APIExport", "APIBinding"}, kinds)
+	assert.Equal(t, []string{"APIResourceSchema", "APIResourceSchema", "APIResourceSchema", "APIExport", "APIExport", "APIBinding"}, kinds)
 
 	var exports []string
 	for _, o := range objs {

@@ -74,11 +74,14 @@ spec:
                   io.platform-mesh., which is reserved for the platform. Use names under
                   the provider's own domain.
 
-                  A type belongs to the provider whose EventPublisher declared it first,
-                  by creation time. Types can't be changed, so an old EventPublisher can't
-                  take over a type later: to send new types, create another one.
+                  A type belongs to the provider workspace that declared it first. The
+                  platform records that in an EventTypeClaim named after the type, so
+                  types are lowercase names of dot-separated parts, like
+                  io.example.thing.created.v1. Types can't be changed: to send new types,
+                  create another EventPublisher.
                 items:
-                  minLength: 1
+                  maxLength: 253
+                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                   type: string
                 minItems: 1
                 type: array

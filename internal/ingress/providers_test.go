@@ -9,7 +9,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,22 +32,13 @@ func (f *fakeDeclarations) Get(cluster, name string) (declarations.Declaration, 
 }
 func (f *fakeDeclarations) HasSynced() bool { return f.synced }
 
-// Owner picks the first declaration by Created, then cluster/name, like the
-// real store.
-func (f *fakeDeclarations) Owner(typ string) (string, bool) {
-	owner, ownerKey := "", ""
-	var created time.Time
-	for key, d := range f.byName {
-		if !slices.Contains(d.Types, typ) {
-			continue
-		}
-		if ownerKey == "" || d.Created.Before(created) || (d.Created.Equal(created) && key < ownerKey) {
-			owner, _, _ = strings.Cut(key, "/")
-			ownerKey, created = key, d.Created
-		}
-	}
-	return owner, ownerKey != ""
+type fakeClaims struct {
+	owners map[string]string
+	synced bool
 }
+
+func (f *fakeClaims) Owner(typ string) (string, bool) { o, ok := f.owners[typ]; return o, ok }
+func (f *fakeClaims) HasSynced() bool                 { return f.synced }
 
 type fakeBindings struct {
 	providers map[string]bool
@@ -76,6 +66,7 @@ const (
 type providerFixture struct {
 	h         *Handler
 	decls     *fakeDeclarations
+	claims    *fakeClaims
 	bindings  *fakeBindings
 	forwarded []cloudevents.Event
 }
@@ -87,6 +78,9 @@ func newProviderFixture() *providerFixture {
 			// The same ServiceAccount in another provider's declaration.
 			"prov2/pub": {Ready: true, ServiceAccounts: []string{"providers/sample", "providers/other"}, APIExport: "other.example.io", Types: []string{"io.other.ping"}},
 			"prov3/pub": {Ready: false, ServiceAccounts: []string{"providers/sample"}, APIExport: "sample.example.io", Types: []string{"io.example.ping"}},
+		}},
+		claims: &fakeClaims{synced: true, owners: map[string]string{
+			"io.example.ping": "prov1", "io.example.pong": "prov1", "io.other.ping": "prov2",
 		}},
 		bindings: &fakeBindings{synced: true, providers: map[string]bool{"prov1": true, "prov2": true, "prov3": true}, allowed: map[string]bool{
 			"prov1/sample.example.io/acme":  true,
@@ -101,7 +95,7 @@ func newProviderFixture() *providerFixture {
 	f.h = &Handler{
 		Auth:       fakeAuth{"adapter": adapterSA, "sample": providerSA, "other": otherSA, "stranger": "system:serviceaccount:default:x", "human": "alice"},
 		Publishers: []string{adapterSA},
-		Providers:  &Providers{Declarations: f.decls, Bindings: f.bindings},
+		Providers:  &Providers{Declarations: f.decls, Claims: f.claims, Bindings: f.bindings},
 		Log:        testlogger.New().HideLogOutput().Logger,
 		Forward: func(_ context.Context, e cloudevents.Event) error {
 			f.forwarded = append(f.forwarded, e)
@@ -215,11 +209,21 @@ func TestProviderTypeOfAnotherProvider(t *testing.T) {
 	}
 	f.bindings.allowed["prov4/copy.example.io/acme"] = true
 	f.bindings.providers["prov4"] = true
+	f.claims.owners["io.copy.own"] = "prov4"
 
 	assert.Equal(t, http.StatusForbidden, f.do(t, send{"/providers/prov4/pub", "other", "io.example.ping", "acme", "", ""}).Code)
 	assert.Equal(t, http.StatusAccepted, f.do(t, send{"/providers/prov4/pub", "other", "io.copy.own", "acme", "", ""}).Code, "its own type")
 	assert.Equal(t, http.StatusAccepted, f.do(t, send{"/providers/prov1/pub", "sample", "io.example.ping", "acme", "", ""}).Code, "the owner keeps it")
 	require.Len(t, f.forwarded, 2)
+}
+
+func TestProviderTypeWithoutOwner(t *testing.T) {
+	f := newProviderFixture()
+	f.claims.owners["io.example.ping"] = ""
+	rec := f.do(t, send{"/providers/prov1/pub", "sample", "io.example.ping", "acme", "", ""})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "has no owner")
+	assert.Empty(t, f.forwarded)
 }
 
 func TestProviderSameServiceAccountInTwoDeclarations(t *testing.T) {
@@ -245,6 +249,16 @@ func TestProviderNoLongerAProvider(t *testing.T) {
 	delete(f.bindings.providers, "prov1")
 	assert.Equal(t, http.StatusForbidden, f.do(t, ok).Code)
 	assert.Len(t, f.forwarded, 1)
+}
+
+// A type nobody has claimed yet, as the ingress sees it: 503, so the provider
+// retries once the claim is there.
+func TestProviderTypeNotClaimedYet(t *testing.T) {
+	f := newProviderFixture()
+	delete(f.claims.owners, "io.example.pong")
+	rec := f.do(t, send{path: "/providers/prov1/pub", token: "sample", typ: "io.example.pong", org: "acme"})
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Empty(t, f.forwarded)
 }
 
 func TestProviderNotSynced(t *testing.T) {

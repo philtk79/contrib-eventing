@@ -7,6 +7,7 @@ package declarations
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -104,7 +105,7 @@ func TestStoreIgnoresObjectsWithoutCluster(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestStoreOwner(t *testing.T) {
+func TestStoreDeclarers(t *testing.T) {
 	s := New()
 	at := func(cluster, name string, created int64, types ...string) *providersv1alpha1.EventPublisher {
 		ep := publisher(1, 1, metav1.ConditionTrue)
@@ -114,8 +115,7 @@ func TestStoreOwner(t *testing.T) {
 		ep.SetAnnotations(map[string]string{clusterAnnotation: cluster})
 		return ep
 	}
-	_, ok := s.Owner("io.example.a")
-	assert.False(t, ok)
+	assert.Empty(t, s.Declarers("io.example.a"))
 
 	s.set(at("late", "pub", 200, "io.example.a"))
 	s.set(at("early", "pub", 100, "io.example.a", "io.example.b"))
@@ -123,19 +123,18 @@ func TestStoreOwner(t *testing.T) {
 	s.set(at("tie-b", "pub", 50, "io.example.d"))
 	s.set(at("tie-a", "pub", 50, "io.example.d"))
 
-	for typ, want := range map[string]string{
-		"io.example.a": "early",
-		"io.example.b": "early",
-		"io.example.c": "early",
-		"io.example.d": "tie-a",
-	} {
-		owner, ok := s.Owner(typ)
-		assert.True(t, ok, typ)
-		assert.Equal(t, want, owner, typ)
+	names := func(typ string) []string {
+		out := make([]string, 0, len(s.Declarers(typ)))
+		for _, d := range s.Declarers(typ) {
+			out = append(out, d.Cluster+"/"+d.Name)
+		}
+		return out
 	}
+	assert.Equal(t, []string{"early/pub", "late/pub"}, names("io.example.a"), "oldest first")
+	assert.Equal(t, []string{"early/second"}, names("io.example.c"))
+	assert.Equal(t, []string{"tie-a/pub", "tie-b/pub"}, names("io.example.d"), "ties by cluster/name")
+	assert.Equal(t, time.Unix(100, 0), s.Declarers("io.example.b")[0].Created)
 
-	// The owner deletes its declaration; the next one takes the type.
 	s.delete(at("early", "pub", 100))
-	owner, _ := s.Owner("io.example.a")
-	assert.Equal(t, "late", owner)
+	assert.Equal(t, []string{"late/pub"}, names("io.example.a"))
 }

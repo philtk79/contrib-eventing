@@ -1,6 +1,6 @@
 # kcp-setup applies it into eventing's provider workspace and binds it there. There is no
-# APIExportPolicy, so org workspaces cannot bind it: Subscriptions are for
-# platform admins.
+# APIExportPolicy, so org workspaces cannot bind it: Subscriptions and
+# EventTypeClaims are for platform admins.
 apiVersion: apis.kcp.io/v1alpha2
 kind: APIExport
 metadata:
@@ -9,6 +9,13 @@ spec:
   resources:
     - group: eventing.platform-mesh.io
       name: subscriptions
-      schema: v261204-d12d8d3.subscriptions.eventing.platform-mesh.io
+      schema: v261210-e186628.subscriptions.eventing.platform-mesh.io
+      storage:
+        crd: {}
+    # Which provider workspace owns which event type. Only eventing's own
+    # workspace binds this export, so providers never see the claims.
+    - group: eventing.platform-mesh.io
+      name: eventtypeclaims
+      schema: v261210-dc55d47.eventtypeclaims.eventing.platform-mesh.io
       storage:
         crd: {}

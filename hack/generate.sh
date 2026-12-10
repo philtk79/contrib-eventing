@@ -21,6 +21,7 @@ $APIGEN --input-dir config/crd --output-dir "$tmp"
 # resource plural, group, the file its schema goes to, the export that lists it
 resources=(
 	"subscriptions eventing.platform-mesh.io apiexport.yaml"
+	"eventtypeclaims eventing.platform-mesh.io apiexport.yaml"
 	"eventpublishers providers.eventing.platform-mesh.io apiexport-providers.yaml"
 )
 for r in "${resources[@]}"; do

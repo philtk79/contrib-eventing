@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261204-d12d8d3.subscriptions.eventing.platform-mesh.io
+  name: v261210-e186628.subscriptions.eventing.platform-mesh.io
 spec:
   group: eventing.platform-mesh.io
   names:

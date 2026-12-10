@@ -21,7 +21,7 @@ var (
 )
 
 func addKnownTypes(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypes(GroupVersion, &Subscription{}, &SubscriptionList{})
+	scheme.AddKnownTypes(GroupVersion, &Subscription{}, &SubscriptionList{}, &EventTypeClaim{}, &EventTypeClaimList{})
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil
 }
