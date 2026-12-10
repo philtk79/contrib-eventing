@@ -130,7 +130,7 @@ The sender is now a user name such as `system:serviceaccount:<namespace>:<name>`
 | --- | --- | --- |
 | 1 | Token valid (section 2) | 401 |
 | 2 | The ingress has loaded all EventPublishers and bindings | 503, so the sender retries instead of losing the event |
-| 3 | The EventPublisher exists and is `Ready` for its current spec. The sender's ServiceAccount is listed in it, and is not in a denied namespace | 403, the same answer for each, so a sender learns nothing about other providers |
+| 3 | The EventPublisher exists and is `Ready` for its current spec, and its workspace is still a provider's. The sender's ServiceAccount is listed in it, and is not in a denied namespace | 403, the same answer for each, so a sender learns nothing about other providers |
 | 4 | The body is a CloudEvent | 400 |
 | 5 | The type is declared in this EventPublisher and is not reserved | 403 |
 | 6 | No other provider owns the type | 403 |
@@ -316,4 +316,4 @@ Not tested live yet:
 
 - type ownership and denied namespaces with a second real provider (unit tests only);
 - whether kcp enforces the immutability rule on `spec.types`;
-- whether a provider can write its own EventPublisher's status. The ingress repeats the type, owner and namespace checks itself, so these checks don't depend on the status.
+- whether a provider can write its own EventPublisher's status. The ingress repeats the provider, type, owner and namespace checks itself, so these checks don't depend on the status.
