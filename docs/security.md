@@ -141,7 +141,7 @@ The sender is now a user name such as `system:serviceaccount:<namespace>:<name>`
 What each rule protects against:
 
 - **Declaration and ServiceAccount (3).** Only the accounts a provider named may speak for it. Naming another provider's ServiceAccount only lets that account send *as you*, never the other way round. The ingress checks the controller's verdict: a declaration whose `spec` changed after the controller last looked at it doesn't count. So a provider can't add something to its declaration and use it before the controller has checked it.
-- **Denied namespaces (3).** Anyone who can create a ServiceAccount in a shared namespace could take a name a provider declared. ServiceAccounts in `kube-system`, `kube-public`, `kube-node-lease`, `default`, `knative-eventing`, `nats-io` and `flux-system` never publish for a provider. The operator can change the list with `providers.deniedNamespaces`. `platform-mesh-system` is not on it, see [what is still open](#what-is-still-open).
+- **Denied namespaces (3).** Anyone who can create a ServiceAccount in a shared namespace could take a name a provider declared. ServiceAccounts in `kube-system`, `kube-public`, `kube-node-lease`, `default`, `knative-eventing`, `nats-io` and `flux-system` never publish for a provider. The operator can add to the list with `providers.deniedNamespaces`; the built-in namespaces stay denied. `platform-mesh-system` is not on it, see [what is still open](#what-is-still-open).
 - **Reserved types (5).** `io.platform-mesh.*` belongs to the platform's own events. The check ignores case, dots and dashes, so `io.platform-mesh-iam.…` and `IO.PlatformMesh.…` are refused too.
 - **Type owner (6).** A type belongs to the provider whose EventPublisher declared it first, by creation time. Without this, provider B could declare provider A's type and send events that subscribers take for A's. `spec.types` can't be changed after creation, so an old EventPublisher can't take a type over later. The controller also marks the later declaration `TypeConflict`, but the ingress doesn't rely on that status and checks the owner itself.
 - **Org and account binding (8).** An org only gets a provider's events if it chose to use that provider. The bindings are read live through the core export and are facts the provider can't change. An unbind takes effect in well under a second.
@@ -202,7 +202,7 @@ These protections depend on the cluster around eventing. The chart checks that c
 | `allowedSinkHosts` | `[]` (no sinks) | Hosts that sinks may point at |
 | `allowPlainHTTPSinks` | `false` | Allows `http://` sinks |
 | `httpRoute.enabled` | `false` | Exposes the ingress through the Gateway, with the host admission policy |
-| `providers.deniedNamespaces` | empty, which keeps the built-in list | Namespaces whose ServiceAccounts never publish for a provider |
+| `providers.deniedNamespaces` | empty | Namespaces whose ServiceAccounts never publish for a provider, on top of the built-in ones |
 | `nats.namespace`, `nats.podLabels`, `nats.port` | `nats-io`, NATS' labels, `4222` | Where the NATS NetworkPolicy applies |
 | `core.kubeconfigSecret` | — | Without it, providers can't publish at all |
 

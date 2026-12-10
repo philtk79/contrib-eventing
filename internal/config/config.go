@@ -10,6 +10,8 @@ package config
 
 import (
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -37,12 +39,13 @@ type SubscriptionControllerConfig struct {
 	// EventPublishers.
 	IngressURL string
 	// ProviderDeniedNamespaces are runtime namespaces whose ServiceAccounts
-	// can't publish for providers.
+	// can't publish for providers, on top of the built-in ones.
 	ProviderDeniedNamespaces []string
 }
 
-// defaultProviderDeniedNamespaces are shared with the platform: anyone who can
-// create a ServiceAccount there could take a name a provider declared.
+// builtinProviderDeniedNamespaces are shared with the platform: anyone who can
+// create a ServiceAccount there could take a name a provider declared. They
+// are always denied; --provider-denied-namespaces adds to them.
 //
 // platform-mesh-system belongs on this list but isn't on it: today every
 // ManagedProvider has to live next to the PlatformMesh in platform-mesh-system
@@ -51,7 +54,14 @@ type SubscriptionControllerConfig struct {
 // would stop all providers. Installs whose providers run elsewhere add it with
 // --provider-denied-namespaces. Security test 2026-12-04, finding F4; the fix
 // needs Platform Mesh (issue drafts PM-2, PM-3).
-var defaultProviderDeniedNamespaces = []string{"kube-system", "kube-public", "kube-node-lease", "default", "knative-eventing", "nats-io", "flux-system"}
+var builtinProviderDeniedNamespaces = []string{"kube-system", "kube-public", "kube-node-lease", "default", "knative-eventing", "nats-io", "flux-system"}
+
+// DeniedNamespaces are the built-in denied namespaces and extra.
+func DeniedNamespaces(extra []string) []string {
+	return slices.Concat(builtinProviderDeniedNamespaces, extra)
+}
+
+var deniedNamespacesUsage = "runtime namespaces whose ServiceAccounts can't publish for providers, on top of " + strings.Join(builtinProviderDeniedNamespaces, ", ")
 
 func NewSubscriptionControllerConfig() SubscriptionControllerConfig {
 	return SubscriptionControllerConfig{
@@ -62,8 +72,6 @@ func NewSubscriptionControllerConfig() SubscriptionControllerConfig {
 		ProvidersEndpointSlice: "providers.eventing.platform-mesh.io",
 		CoreEndpointSlice:      "core.platform-mesh.io",
 		IngressURL:             "http://eventing-ingress.platform-mesh-system.svc.cluster.local",
-
-		ProviderDeniedNamespaces: defaultProviderDeniedNamespaces,
 	}
 }
 
@@ -77,7 +85,7 @@ func (c *SubscriptionControllerConfig) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&c.CoreKubeconfig, "core-kubeconfig", c.CoreKubeconfig, "kubeconfig for the workspace of the core.platform-mesh.io export, to see which workspaces are providers; empty turns EventPublishers off")
 	fs.StringVar(&c.CoreEndpointSlice, "core-endpointslice", c.CoreEndpointSlice, "APIExportEndpointSlice of the core export")
 	fs.StringVar(&c.IngressURL, "ingress-url", c.IngressURL, "where providers post events, for the status of their EventPublishers")
-	fs.StringSliceVar(&c.ProviderDeniedNamespaces, "provider-denied-namespaces", c.ProviderDeniedNamespaces, "runtime namespaces whose ServiceAccounts can't publish for providers")
+	fs.StringSliceVar(&c.ProviderDeniedNamespaces, "provider-denied-namespaces", c.ProviderDeniedNamespaces, deniedNamespacesUsage)
 }
 
 type KCPSetupConfig struct {
@@ -219,7 +227,7 @@ type IngressConfig struct {
 	CoreKubeconfig         string
 	CoreEndpointSlice      string
 	// ProviderDeniedNamespaces are runtime namespaces whose ServiceAccounts
-	// can't publish for providers.
+	// can't publish for providers, on top of the built-in ones.
 	ProviderDeniedNamespaces []string
 }
 
@@ -232,8 +240,6 @@ func NewIngressConfig() IngressConfig {
 
 		ProvidersEndpointSlice: "providers.eventing.platform-mesh.io",
 		CoreEndpointSlice:      "core.platform-mesh.io",
-
-		ProviderDeniedNamespaces: defaultProviderDeniedNamespaces,
 	}
 }
 
@@ -247,5 +253,5 @@ func (c *IngressConfig) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&c.ProvidersEndpointSlice, "providers-endpointslice", c.ProvidersEndpointSlice, "APIExportEndpointSlice to read EventPublishers through")
 	fs.StringVar(&c.CoreKubeconfig, "core-kubeconfig", c.CoreKubeconfig, "kubeconfig for the workspace of the core.platform-mesh.io export, to read the bindings of providers' exports; empty turns /providers/ off")
 	fs.StringVar(&c.CoreEndpointSlice, "core-endpointslice", c.CoreEndpointSlice, "APIExportEndpointSlice of the core export")
-	fs.StringSliceVar(&c.ProviderDeniedNamespaces, "provider-denied-namespaces", c.ProviderDeniedNamespaces, "runtime namespaces whose ServiceAccounts can't publish for providers")
+	fs.StringSliceVar(&c.ProviderDeniedNamespaces, "provider-denied-namespaces", c.ProviderDeniedNamespaces, deniedNamespacesUsage)
 }

@@ -69,11 +69,11 @@ nats:
   port: 4222
 
 # Runtime namespaces whose ServiceAccounts can't publish for providers, because
-# they are shared. Empty keeps the built-in list (kube-system, kube-public,
-# kube-node-lease, default, knative-eventing, nats-io, flux-system).
-# platform-mesh-system is shared too, but every ManagedProvider has to run there
-# today, so it is not on the list. Add it once your providers run in
-# namespaces of their own.
+# they are shared, on top of the built-in ones (kube-system, kube-public,
+# kube-node-lease, default, knative-eventing, nats-io, flux-system), which are
+# always denied. platform-mesh-system is shared too, but every ManagedProvider
+# has to run there today, so it is not built in. Add it once your providers
+# run in namespaces of their own.
 providers:
   deniedNamespaces: []
 

@@ -73,7 +73,7 @@ func startPublisher(ctx context.Context, cfg config.SubscriptionControllerConfig
 	}
 	r := &publisher.Reconciler{
 		Manager: mgr, Index: index, Owners: owners, IngressURL: cfg.IngressURL,
-		DeniedNamespaces: cfg.ProviderDeniedNamespaces,
+		DeniedNamespaces: config.DeniedNamespaces(cfg.ProviderDeniedNamespaces),
 	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		log.Fatal().Err(err).Msg("unable to create publisher controller")

@@ -120,5 +120,5 @@ func startProviders(ctx context.Context, cfg config.IngressConfig) *ingress.Prov
 	if err := index.Start(ctx); err != nil {
 		log.Fatal().Err(err).Msg("unable to watch the core export")
 	}
-	return &ingress.Providers{Declarations: decls, Bindings: index, DeniedNamespaces: cfg.ProviderDeniedNamespaces}
+	return &ingress.Providers{Declarations: decls, Bindings: index, DeniedNamespaces: config.DeniedNamespaces(cfg.ProviderDeniedNamespaces)}
 }
