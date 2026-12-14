@@ -153,10 +153,19 @@ Moved here from milestone 4
 
 ### B. Org isolation
 
-Done, except for item 2's filters from where the Subscription lives, which
-come with part C (only platform admins subscribe until then). The guard reads
-the Subscriptions with its own read-only kcp identity; the allowlist takes
-entries for some orgs (`orgSinkHosts`); `test/isolation-e2e.sh` covers item 8.
+Done, except for:
+
+- Item 2's filters from where the Subscription lives. They come with part C;
+  only platform admins subscribe until then.
+- The guard's check of `pmaccount`. The ingress signs it already, but
+  account-level Subscriptions come with part C.
+- Item 3's alert. The guard counts every drop
+  (`eventing_guard_dropped_total{reason}`), but the chart ships no alert rule
+  yet.
+
+The guard reads the Subscriptions with its own read-only kcp identity. The
+allowlist takes entries for some orgs (`orgSinkHosts`).
+`test/isolation-e2e.sh` covers item 8.
 
 1. **One broker.** All events of all orgs, as today. One Trigger and one NATS
    consumer per Subscription, whatever the number of orgs. Decision 2.
@@ -182,7 +191,8 @@ entries for some orgs (`orgSinkHosts`); `test/isolation-e2e.sh` covers item 8.
    org can push other orgs' events out early. The ingress limits events per
    org and per provider; the limits are values of the chart.
 6. **NetworkPolicies.** Only Knative's broker filter, which calls Trigger
-   subscribers, reaches the guard; only the guard reaches sinks.
+   subscribers, and its channel dispatcher, which sends Trigger dead letters,
+   reach the guard; only the guard reaches sinks.
 7. **Allowlist with orgs.** An entry is either platform wide (only platform
    admin Subscriptions may use it) or for a list of orgs. The controller
    checks it when it creates the Trigger, the guard again before it sends.
