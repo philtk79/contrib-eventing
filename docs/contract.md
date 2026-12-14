@@ -274,6 +274,9 @@ What the platform guarantees about a provider event is the sender, the type, the
 - **Org deletion** produces no events.
 - **Nothing from before eventing was installed.** Older changes are not replayed. Orgs created later are covered from their first change.
 - **Account creation** shows up as an owner grant for the creator.
+- **No `pmsig`.** Inside the platform events carry a signature in `pmsig`; it is taken off before your endpoint gets them.
+- **Replies are ignored.** Only your status code counts; a CloudEvent in your answer goes nowhere.
+- **Dead letters** carry Knative's `knativeerror*` attributes. `knativeerrordest` is your sink's URL.
 
 ## Open questions
 

@@ -153,6 +153,11 @@ Moved here from milestone 4
 
 ### B. Org isolation
 
+Done, except for item 2's filters from where the Subscription lives, which
+come with part C (only platform admins subscribe until then). The guard reads
+the Subscriptions with its own read-only kcp identity; the allowlist takes
+entries for some orgs (`orgSinkHosts`); `test/isolation-e2e.sh` covers item 8.
+
 1. **One broker.** All events of all orgs, as today. One Trigger and one NATS
    consumer per Subscription, whatever the number of orgs. Decision 2.
 2. **Filters only from the controller.** Triggers are created only by our

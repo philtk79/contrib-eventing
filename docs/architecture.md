@@ -11,9 +11,9 @@ Eventing tells other systems when something changes in the platform, so they don
 - **Ingress.** All events enter through one front door. It checks who is sending before it accepts anything (Kubernetes token review, behind the platform's Gateway).
 - **Broker.** The broker stores each event before it says "accepted", so a restart loses nothing (Knative Eventing with a NATS JetStream channel). It keeps events for a day.
 - **Subscriptions.** A platform admin declares which event types go to which URL, optionally limited to some orgs (a kcp API). A controller turns each one into a delivery rule in the broker (a Knative Trigger).
-- **Delivery.** The broker sends every event to each matching subscriber with an HTTP POST. If the subscriber fails, it retries with growing pauses, then hands the event to a dead letter address if one is set.
+- **Delivery.** The broker sends every event to each matching subscriber with an HTTP POST, through the delivery guard, which checks the event's org and signature a second time. If the subscriber fails, it retries with growing pauses, then hands the event to a dead letter address if one is set.
 - **Guarantees.** An event arrives at least once and in no particular order. Subscribers should ignore duplicates by event id.
-- **Safety.** Subscribers can only be on hosts the platform operator allows. Their replies are blocked. Network rules keep anyone from skipping the front door (Kubernetes NetworkPolicies). The whole chain is in [security](security.md).
+- **Safety.** Subscribers can only be on hosts the platform operator allows, for all orgs or for some. Their replies are dropped. Network rules keep anyone from skipping the front door (Kubernetes NetworkPolicies). The whole chain is in [security](security.md).
 - **Optional.** Eventing is a separate module. It changes nothing in the rest of the platform, which works the same without it.
 
 ## The parts
@@ -33,6 +33,7 @@ flowchart LR
     kcadapter[Keycloak adapter]
     ing[Ingress]
     ctrl[Subscription controller]
+    guard[Delivery guard]
   end
   subgraph Knative[Knative Eventing]
     bi[Broker ingress]
@@ -48,9 +49,11 @@ flowchart LR
   ing -- checked sender --> bi
   bi -- stored --> ch
   ch -- per Trigger, with retries --> filter
-  filter --> sink[Subscriber endpoint]
-  ch -. after the last retry .-> dls[Dead letter sink]
+  filter --> guard
+  guard -- "signature, org, type checked" --> sink[Subscriber endpoint]
+  guard -. after the last retry .-> dls[Dead letter sink]
   sub -. watched by .-> ctrl
+  sub -. watched by .-> guard
   ctrl -. Trigger .-> filter
 ```
 
@@ -62,9 +65,10 @@ Knative be reached only from the part before it (see
 | --- | --- | --- |
 | OpenFGA adapter | Reads the OpenFGA changelog and turns membership changes into events, plus a snapshot of the members of each changed account and an event when a user joins or leaves the org. With Keycloak access it also sends the snapshots of a user's accounts after their first login. If it can reach Keycloak (`view-users`), the snapshot has emails and first and last names; with the `email` claim the emails are always there | us |
 | Keycloak adapter | Reads the login events stored by each org realm and turns them into `user.loggedin` events. Its Keycloak client only has `view-events` and `view-users` | us |
-| Ingress | Checks who is sending, then hands the event to the broker. Reachable through the platform's Gateway | us |
+| Ingress | Checks who is sending, limits events per org and provider, signs the labels, then hands the event to the broker. Reachable through the platform's Gateway | us |
 | Subscription API | A kcp resource for platform admins in the eventing workspace: event types, optional orgs, target URL, retry settings | us |
 | Subscription controller | Checks the sink against the operator's allowlist, turns each Subscription into a Knative Trigger and reports status back | us |
+| Delivery guard | Gets every delivery from Knative, checks the event against the Subscription it reads itself, and only then sends it to the sink | us |
 | Delivery | Fan-out, filtering by type, retries, dead letters | Knative Eventing, with NATS JetStream as the broker's channel |
 
 ## An event, step by step
@@ -140,7 +144,18 @@ poll.
 
 Subscriptions are for platform admins. They live in eventing's provider workspace `root:providers:eventing-<id>`, which the platform-mesh-operator creates for the `ManagedProvider` and which binds its own export. The export has no `APIExportPolicy`, so orgs cannot bind it.
 
-One broker carries the events of all orgs. Every event names its org in `pmorg`, and a Subscription can be limited to some orgs.
+One broker carries the events of all orgs. Every event names its org in `pmorg`, and a Subscription can be limited to some orgs. Two independent checks keep orgs apart, so a leak takes two mistakes:
+
+```mermaid
+flowchart LR
+  ing["Ingress<br/>labels checked, signed"] --> br[Broker] --> tr["Trigger filter<br/>first check"] --> g["Delivery guard<br/>second check"] --> sink[Sink]
+```
+
+1. The ingress checks `pmorg` and `pmaccount` against kcp, then signs `id`, `type`, `source`, `pmorg` and `pmaccount` (HMAC-SHA256, extension `pmsig`) with a key only it and the guard have.
+2. The Trigger's filter matches the Subscription's types, orgs and sources.
+3. The guard checks the signature, then the org, type and source against the Subscription, which it watches in kcp with its own read-only identity, never through the Trigger. It checks the sink against the allowlist for the event's org, takes `pmsig` off and sends the event on. What fails is dropped and counted (`eventing_guard_dropped_total{reason}`); the guard answers 202, so Knative doesn't retry it.
+
+NetworkPolicies let only Knative's broker filter reach the guard, and the broker filter reach nothing but the guard. The ingress limits events per org and per provider, so one busy org can't push other orgs' events out of the shared stream. Details: [security](security.md#how-orgs-are-kept-apart).
 
 Org-level and account-level subscriptions are on the [roadmap](roadmap.md).
 
@@ -206,8 +221,7 @@ These are open work:
 - **Logins can be lost.** The event store keeps events for seven days (configurable at install). If the Keycloak adapter is down for longer, the logins in between are never published. Without Keycloak access, there are no login events and no names.
 
 - A Subscription deleted while the JetStream channel's controller or dispatcher is down leaves its consumer behind in NATS. It holds no events, since the stream drops old events by age and size anyway; `nats consumer rm` removes it.
-- The allowlist checks the sink's URL. Knative follows redirects, and a 307 or 308 sends the event on to another host. That is no different from a sink that forwards events itself: the allowlist decides who gets events first-hand.
+- The allowlist checks the sink's URL. The guard doesn't follow redirects, but a sink can still forward events itself: the allowlist decides who gets events first-hand.
 - The adapter's connection to the `core.platform-mesh.io` export can do anything the export allows, writes to accounts, workspaces and stores included, though it only reads `AccountInfo`s. The platform-mesh-operator gives every provider connection all verbs on every resource of its exports and has no read-only option; iam-service's connection is the same.
-- The ingress accepts only the platform's own adapters so far. Providers publishing events for their orgs comes in milestone 6.
-- Replies are blocked by the NetworkPolicy in front of the broker ingress. If a subscriber answers with a CloudEvent, the channel's dispatcher tries to send it to the broker ingress, which doesn't let it in. It tries as often as the Subscription's retries allow, each attempt ending in a connect timeout, and then sends the original event to the dead letter sink if one is set. The subscriber got the event once. Knative OIDC with an EventPolicy per broker would reject replies properly, but it is alpha and switched on for the whole cluster.
+- Replies are dropped. The guard passes only the sink's status back to Knative, never a reply event, and the NetworkPolicies in front of the broker ingress would block one anyway.
 - The ingress is reachable at `eventing.services.<domain>` through the `terminate-services` listener of the platform Gateway. In the kind setup the platform certificate covers `*.<domain>` but not `*.services.<domain>`, so that host gets Traefik's default certificate.

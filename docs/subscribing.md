@@ -61,7 +61,8 @@ spec:
       - io.platform-mesh.iam.user.loggedin.v1alpha1
       - io.platform-mesh.iam.user.created.v1alpha1
       - io.platform-mesh.iam.user.deleted.v1alpha1
-    orgs: [acme]   # optional; without it you get all orgs
+    orgs: [acme]   # optional; without it you get all orgs, and the sink must
+                   # be allowed for all orgs
     # optional: only events from these senders. The ingress sets source, so it
     # can't be faked: platform-mesh.io/providers/<cluster>/<apiExport> for a
     # provider (see its EventPublisher), platform-mesh.io/orgs/<org>/iam for the
@@ -97,8 +98,7 @@ seconds. Any other 4xx drops the event at once, without the dead letter sink.
 flowchart TD
   send[Event sent to your endpoint] --> answer{Your answer}
   answer -- "2xx, empty body" --> done[Delivered]
-  answer -- "2xx with a CloudEvent" --> reply["Delivered, the reply is blocked"]
-  reply --> dlsset
+  answer -- "2xx with a CloudEvent" --> reply["Delivered, the reply is ignored"]
   answer -- "5xx, 408, 429, timeout,<br/>unreachable, other 2xx body" --> left{Retries left?}
   answer -- other 4xx --> dropped[Dropped]
   left -- yes --> wait[Wait, backoff grows] --> send
@@ -106,6 +106,11 @@ flowchart TD
   dlsset -- yes --> dl[Sent to the dead letter sink]
   dlsset -- no --> dropped
 ```
+
+The sink and the dead letter sink must be on the operator's allowlist:
+`allowedSinkHosts` for every org, or an `orgSinkHosts` entry that lists every
+org in `filter.orgs`. Otherwise the Subscription is `Ready=False` with
+`SinkNotAllowed`.
 
 The Subscription is ready when `READY` is `True`; otherwise `REASON` says what
 is missing. Events start arriving with the next change or login. Deleting the
@@ -157,3 +162,6 @@ the list only has roles given on the program itself.
 - Events are kept for a day at most. A sink that is down longer misses them.
 - Two Subscriptions with the same sink deliver each event twice, with the same
   `id`.
+- Redirects aren't followed: a 3xx counts as a failed delivery.
+- The ingress limits events per org and per provider (by default 1000 per
+  second each). Over the limit, senders get 429 and retry.

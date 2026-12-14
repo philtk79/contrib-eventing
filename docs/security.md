@@ -14,9 +14,10 @@ The details live in other pages. This one shows how they fit together. See also 
     - types it declared and owns, never `io.platform-mesh.*` or anything that looks like it;
     - for orgs and accounts that bound its APIExport.
   - The ingress writes `source` itself, so it can't be faked.
+- **Labels are signed, and checked again at delivery.** The ingress signs every event's id, type, source, org and account. A delivery guard between Knative and the sinks checks the signature and the Subscription a second time, independent of the Trigger.
 - **Events can't be faked, and orgs are kept apart.** See [why events can't be faked](#why-events-cant-be-faked) and [how orgs are kept apart](#how-orgs-are-kept-apart).
-- **Only platform admins decide where events go.** Subscriptions live in eventing's own kcp workspace. Their sinks must be on the operator's allowlist and use https.
-- **The install checks itself.** The chart refuses to install without its prerequisites. `helm test` proves that the broker and NATS are closed to other pods.
+- **Only platform admins decide where events go.** Subscriptions live in eventing's own kcp workspace. Their sinks must be on the operator's allowlist, for every org or for some, and use https.
+- **The install checks itself.** The chart refuses to install without its prerequisites. `helm test` proves that the broker, the guard and NATS are closed to other pods.
 - **Not everything is closed.** Some gaps need changes in Platform Mesh itself. See [what is still open](#what-is-still-open).
 
 ## The chain at a glance
@@ -33,7 +34,7 @@ flowchart LR
     a1["1 Token precheck<br/>JWT, audience, expiry, signature"]
     a2["2 TokenReview<br/>cached for 1 min"]
     a3["3 Who may say what<br/>adapters: fixed list<br/>providers: declaration, type,<br/>owner, org binding"]
-    a4["4 source set by the ingress"]
+    a4["4 source set,<br/>limits per org and provider,<br/>labels signed"]
   end
   subgraph Knative["Knative + NATS, closed by NetworkPolicies"]
     bi[Broker ingress]
@@ -41,13 +42,14 @@ flowchart LR
     nats[(NATS JetStream)]
     bf[Broker filter]
   end
+  guard["Delivery guard<br/>signature, org, type, source,<br/>sink allowed for the org"]
   sink["Subscriber sink<br/>allowlisted host, https"]
   ad --> a1
   pr --> a1
   ext --> gw --> a1
   a1 --> a2 --> a3 --> a4 --> bi
   bi --> ch <--> nats
-  ch --> bf --> sink
+  ch --> bf --> guard --> sink
 ```
 
 Each link in the chain only trusts the link before it:
@@ -59,7 +61,8 @@ Each link in the chain only trusts the link before it:
 | Channel dispatcher | The broker ingress | NetworkPolicy `<ns>-<release>-channel` |
 | NATS | The JetStream channel's controller and dispatcher | NetworkPolicy `<ns>-<release>-nats` |
 | Broker filter | The channel dispatcher | NetworkPolicy `<ns>-<release>-broker-filter` |
-| Subscriber sink | The broker filter, which sends only what a Trigger matches | Triggers made by the subscription controller |
+| Delivery guard | The broker filter | NetworkPolicy `<release>-guard`; the broker filter may send nowhere else (`<ns>-<release>-broker-filter-egress`) |
+| Subscriber sink | The guard, which sends only what the Trigger matched and the Subscription allows, signed by the ingress | Triggers made by the subscription controller, and the guard |
 
 ## Who is trusted
 
@@ -81,9 +84,10 @@ The ingress is the one component reachable from outside, so it holds the least.
 | --- | --- | --- |
 | Subscription controller, its `kcp-setup` init container | The provider kubeconfig the operator writes for the ManagedProvider | Everything in eventing's own workspace, nothing elsewhere |
 | Ingress | Its own ServiceAccount `contrib-eventing-ingress` in eventing's workspace, Secret `<release>-ingress-kcp` | Read the providers export's endpoint slice and its content (`apiexports/content`, get, list, watch), and the `EventTypeClaims`. No Subscriptions, no APIExports, no Secrets, no writes |
+| Delivery guard | Its own ServiceAccount `contrib-eventing-guard` in eventing's workspace, Secret `<release>-guard-kcp` | Read Subscriptions through eventing's export (`apiexports/content`, get, list, watch) and its endpoint slice. Nothing else; no access to the runtime cluster's API at all |
 | Ingress, OpenFGA adapter, subscription controller | The `core.platform-mesh.io` connection, read-only | Read bindings and AccountInfos |
 
-The subscription controller keeps the ingress' identity: it creates the ServiceAccount, its ClusterRole and binding, and writes a token valid for 24 hours with a kubeconfig into the Secret. The chart creates that Secret empty, so the controller may only get and update it, not create Secrets, and helm removes it on uninstall. It renews the token half way through the life kcp gave it, which may be shorter than asked for, at most every 30 seconds, and resets the role if someone widened it. The kubeconfig reads the token from the file next to it, so the ingress picks up a new one without a restart. Until the Secret is there, on a new install, the ingress answers providers with 503.
+The subscription controller keeps the identities of the ingress and the guard the same way. For the ingress: it creates the ServiceAccount, its ClusterRole and binding, and writes a token valid for 24 hours with a kubeconfig into the Secret. The chart creates that Secret empty, so the controller may only get and update it, not create Secrets, and helm removes it on uninstall. It renews the token half way through the life kcp gave it, which may be shorter than asked for, at most every 30 seconds, and resets the role if someone widened it. The kubeconfig reads the token from the file next to it, so the ingress picks up a new one without a restart. Until the Secret is there, on a new install, the ingress answers providers with 503.
 
 Eventing also has to trust whoever can change the cluster itself, such as Flux, cluster admins and anyone who can create pods in eventing's namespace. See [what is still open](#what-is-still-open).
 
@@ -176,7 +180,8 @@ Knative's broker ingress, its channel and its broker filter accept any event fro
 
 - Nobody can post to the broker directly and skip the checks.
 - Nobody can read every org's events from NATS, or write to or delete the stream.
-- Replies are blocked too. If a sink answers with a CloudEvent, Knative sends it to the broker ingress, which doesn't let it in. A subscriber can't inject events into other subscribers' streams.
+- Replies are dropped. The guard passes only a sink's status back, never a reply event, and the broker ingress wouldn't let a reply in anyway. A subscriber can't inject events into other subscribers' streams.
+- Nobody but the broker filter reaches the guard, and the broker filter reaches nothing but the guard, DNS and the API server. So a Trigger whose subscriber was changed by hand still can't send events past the guard.
 
 These policies cover parts that every Broker in the cluster shares, so Knative must be used by eventing only. The chart refuses to install if another namespace has a Broker. The policies stay behind on uninstall (`helm.sh/resource-policy: keep`), so the Broker is never left open. The README gives the removal order.
 
@@ -190,7 +195,9 @@ NetworkPolicies only work if the CNI enforces them. `helm test` checks that (sec
 - **Filters.**
   - `filter.types` and `filter.orgs` limit what a Subscription gets.
   - `filter.sources` limits it to some senders. It is safe to rely on, because the ingress sets `source` itself (section 3, check 9).
-- **Redirects are followed.** A sink that answers 307 or 308 passes events on to another host, just like a sink that forwards events itself. The allowlist decides who gets events first-hand.
+- **Sinks for some orgs.** An `orgSinkHosts` entry allows a host only for the orgs it lists. A Subscription may use it only if it names its orgs in `filter.orgs` and the entry covers every one. A Subscription without `filter.orgs` needs a platform-wide host.
+- **The guard checks every event again.** See [how orgs are kept apart](#how-orgs-are-kept-apart).
+- **Redirects aren't followed.** The guard hands a 3xx back to Knative as a failed delivery. A sink can still forward events itself: the allowlist decides who gets events first-hand.
 
 ## 7. Install-time checks and `helm test`
 
@@ -205,13 +212,17 @@ These protections depend on the cluster around eventing. The chart checks that c
 | `httpRoute.baseDomain` is set when the route is on | install | A route without the host guard |
 | `helm test` | after install | NetworkPolicies that the CNI doesn't enforce |
 
-`helm test <release>` starts a plain pod. The pod checks that it can't connect to the broker ingress, the broker filter or NATS, and that it *can* reach eventing's ingress. The last check proves that the test's own network works, so "can't connect" means blocked. Run it after every install and upgrade.
+`helm test <release>` starts a plain pod. The pod checks that it can't connect to the broker ingress, the broker filter, the delivery guard or NATS, and that it *can* reach eventing's ingress. The last check proves that the test's own network works, so "can't connect" means blocked. Run it after every install and upgrade.
 
 ## 8. Settings that matter for security
 
 | Chart value | Default | What it does |
 | --- | --- | --- |
-| `allowedSinkHosts` | `[]` (no sinks) | Hosts that sinks may point at |
+| `allowedSinkHosts` | `[]` (no sinks) | Hosts that sinks may point at, for every org |
+| `orgSinkHosts` | `[]` | Hosts that sinks may point at for the listed orgs only |
+| `signing.keyID` | `k1` | The key in `<release>-signing` the ingress signs with |
+| `limits.perOrg`, `limits.perProvider` | 1000 events/s, burst 2000 | Events the ingress lets through per org and per provider workspace; 0 is no limit |
+| `knative.filterEgress.enabled` | `true` | Lets the broker filter send only to the guard |
 | `allowPlainHTTPSinks` | `false` | Allows `http://` sinks |
 | `httpRoute.enabled` | `false` | Exposes the ingress through the Gateway, with the host admission policy |
 | `providers.deniedNamespaces` | empty | Namespaces whose ServiceAccounts never publish for a provider, on top of the built-in ones |
@@ -233,8 +244,10 @@ An event is "faked" if a subscriber gets something that looks like it came from 
 | Send a platform event type, such as `membership.granted` | `io.platform-mesh.*` and anything that looks like it is refused for every provider, in the controller and in the ingress |
 | Send another provider's event type | A type belongs to the provider that declared it first, as its claim records. The ingress refuses it from anyone else |
 | Pretend to be another sender through `source` | The ingress overwrites `source` for every provider event. A subscriber can pin it with `filter.sources` |
-| Skip the ingress and post to the broker, the channel or NATS | NetworkPolicies let only the ingress reach the broker, and nothing but Knative reach NATS. `helm test` proves this on every install (but see F1) |
-| Answer a delivered event with a forged one | Replies are blocked at the broker ingress, so they never reach anyone |
+| Skip the ingress and post to the broker, the channel or NATS | NetworkPolicies let only the ingress reach the broker, and nothing but Knative reach NATS. `helm test` proves this on every install. A pod that gets past them anyway (F1) can't sign its events, and the guard drops them |
+| Change an event's org or type between the ingress and the sink | The labels are signed. The guard drops an event whose signature doesn't match, with `bad_signature` |
+| Post straight to the guard | Only the broker filter reaches it, and it needs a valid signature anyway |
+| Answer a delivered event with a forged one | The guard drops replies, and the broker ingress wouldn't take them |
 | Catch a sender's token on its way in and replay it | Inside the cluster, tokens go straight to the ingress Service. From outside, other namespaces can't put a route on eventing's host. A token is only good for `contrib-eventing` and expires (the provider guide uses one hour) |
 
 What a valid sender *can* still do: send the same event twice (subscribers drop duplicates by `id`), and put anything into `data`. The platform guarantees who sent an event, its type, its org, its account and its source, but not the content.
@@ -254,10 +267,15 @@ All orgs share one broker, so separation comes from labels that can't be forged 
 
 - Only platform admins can create Subscriptions. Orgs, accounts and providers can't, because they can't reach eventing's workspace or its export.
 - A Subscription with `filter.orgs` becomes a Trigger that matches `pmorg` exactly, so it gets only those orgs' events. Without `filter.orgs` it gets every org's events. Admins choose that on purpose.
-- Sinks must be on the operator's allowlist and use https. The allowlist decides where any org's data can go.
+- **A second check at delivery.** Every Trigger delivers to the delivery guard, with the Subscription in the path. The guard reads the Subscriptions from kcp itself, never the Triggers, and sends an event on only if its signature is valid and its org, type and source match the Subscription. A Trigger with a wrong or missing org filter, by a bug or by hand, therefore still leaks nothing: the guard drops the event as `org_not_allowed`. Until the guard has read the Subscriptions it answers 503, so Knative waits rather than anything passing unchecked.
+- **Signed labels.** The ingress signs `id`, `type`, `source`, `pmorg` and `pmaccount` with HMAC-SHA256 and a key from `<release>-signing`, mounted only into the ingress and the guard. The signature travels as `pmsig` and is taken off before the sink. The guard accepts every key in the Secret, so keys rotate without losing events: add a key, set `signing.keyID` to it, and remove the old one once the events signed with it are delivered (a day at most). The chart makes the first key at install and keeps it.
+- Sinks must be on the operator's allowlist and use https. The allowlist decides where any org's data can go; `orgSinkHosts` entries only for the orgs they list, checked by the controller and again by the guard for each event.
+- **Limits per org.** One stream holds all orgs' events. The ingress limits events per org and per provider (429 with `Retry-After`), so one org can't push the others' events out of it.
 - Providers can't read events at all. Publishing gives them no way to subscribe.
 
-Org-level self-service subscriptions don't exist yet. When they do, they will need their own org check on delivery (see the [roadmap](roadmap.md)).
+Org-level self-service subscriptions don't exist yet. When they do, the guard's org check already covers them (see the [roadmap](roadmap.md)).
+
+The isolation e2e (`test/isolation-e2e.sh`) checks all of this on kind: two orgs, Subscriptions for each and for both, a Trigger whose org filter was removed by hand, forged and unsigned events posted straight to the guard, the NetworkPolicy in front of it, and sink hosts allowed for one org.
 
 ## Questions and answers
 
@@ -349,11 +367,11 @@ The security test of 2026-12-04 found eight gaps, F1 to F8. Eventing closed what
 
 | Gap | Risk | Why it is open | Closes with |
 | --- | --- | --- | --- |
-| **F1** A pod in `platform-mesh-system` with the ingress' labels can post to the broker directly | Anyone who can create pods there can skip every check | The NetworkPolicy can only select by namespace and labels. Eventing has to live in `platform-mesh-system`, because the operator looks up the PlatformMesh in the ManagedProvider's namespace | PM-2 (a namespace per provider), or from eventing's side the delivery guard with signed labels (milestone 6 B.3/B.4) |
+| **F1** A pod in `platform-mesh-system` with the ingress' labels can post to the broker directly | Anyone who can create pods there can skip every check | The NetworkPolicy can only select by namespace and labels. Eventing has to live in `platform-mesh-system`, because the operator looks up the PlatformMesh in the ManagedProvider's namespace | PM-2 (a namespace per provider). Since milestone 6 B, such a pod can't sign its events, so the guard drops them before any sink; it can still fill the stream |
 | **F2** Flux installs provider charts as cluster-admin | A provider's chart can mint a genuine token for any ServiceAccount, eventing's adapters included | Eventing can't tell a genuine token minted this way from a real one | PM-1 |
 | **F4 (rest)** `platform-mesh-system` is not denied | Another chart there could create a ServiceAccount with a name a provider declared | Every provider runs there today, so denying it would stop them all | PM-2 and PM-3 (record each provider's runtime namespace) |
 | **F5 (rest)** The Gateway listener takes routes from every namespace | Other services' hosts below `*.services.<domain>` can be taken over | Eventing guards only its own host | PM-4 |
-| **F6 (rest)** No per-client rate limit | Many valid-looking requests still cost CPU | Behind the Gateway every external client has the same IP | — |
+| **F6 (rest)** No per-client rate limit | Many valid-looking requests still cost CPU. The ingress limits events per org and per provider, but not requests that fail the checks | Behind the Gateway every external client has the same IP | — |
 | **F7 (rest)** NATS has no authentication | Only the NetworkPolicy protects it | Turning it on means changing Knative's own dispatcher pods | — |
 
 Not tested live yet:
