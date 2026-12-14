@@ -105,8 +105,9 @@ spec:
       ports:
         - {port: {{ .Values.nats.clusterPort }}}
 ---
-# The delivery guard forwards to sinks, so only the broker filter, which
-# delivers for the Triggers, may reach it. Its metrics are open to scrapers.
+# The delivery guard forwards to sinks, so only Knative may reach it: the
+# broker filter, which delivers for the Triggers, and the channel dispatcher,
+# which sends their dead letters. Its metrics are open to scrapers.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -124,6 +125,10 @@ spec:
             matchLabels: {kubernetes.io/metadata.name: {{ .Values.knative.namespace }}}
           podSelector:
             matchLabels: {eventing.knative.dev/brokerRole: filter}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.knative.namespace }}}
+          podSelector:
+            matchLabels: {messaging.knative.dev/role: dispatcher}
       ports:
         - {port: 8080}
     - ports:
@@ -131,10 +136,25 @@ spec:
 {{- if .Values.knative.filterEgress.enabled }}
 {{- $api := lookup "v1" "Endpoints" "default" "kubernetes" }}
 {{- $apiService := lookup "v1" "Service" "default" "kubernetes" }}
+{{- $guard := include "eventing.selectorLabels" (dict "ctx" . "component" "guard") }}
+{{- /* What both Knative parts need besides each other: DNS, the API server (its Service address before NAT, its endpoints after) and the operator's extra rules. */}}
+{{- $common := list }}
+{{- $common = append $common (dict "to" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" "kube-system")))) "ports" (list (dict "port" 53 "protocol" "UDP") (dict "port" 53 "protocol" "TCP"))) }}
+{{- with $apiService }}
+{{- $ports := list }}{{ range .spec.ports }}{{ $ports = append $ports (dict "port" .port "protocol" "TCP") }}{{ end }}
+{{- $common = append $common (dict "to" (list (dict "ipBlock" (dict "cidr" (printf "%s/32" .spec.clusterIP)))) "ports" $ports) }}
+{{- end }}
+{{- with $api }}
+{{- range .subsets }}
+{{- $to := list }}{{ range .addresses }}{{ $to = append $to (dict "ipBlock" (dict "cidr" (printf "%s/32" .ip))) }}{{ end }}
+{{- $ports := list }}{{ range .ports }}{{ $ports = append $ports (dict "port" .port "protocol" "TCP") }}{{ end }}
+{{- $common = append $common (dict "to" $to "ports" $ports) }}
+{{- end }}
+{{- end }}
+{{- $common = concat $common .Values.knative.filterEgress.extra }}
 ---
 # The broker filter may send only to the delivery guard, so a Trigger can't
-# reach a sink past it, even if its subscriber was changed by hand. It also
-# needs DNS and the API server, which it watches Triggers with.
+# reach a sink past it, even if its subscriber was changed by hand.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -155,37 +175,51 @@ spec:
             matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}
           podSelector:
             matchLabels:
-              {{- include "eventing.selectorLabels" (dict "ctx" . "component" "guard") | nindent 14 }}
+              {{- $guard | nindent 14 }}
+      ports:
+        - {port: 8080}
+    {{- with $common }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+# The channel dispatcher hands events to the broker filter and sends the
+# Triggers' dead letters, which go to the guard too. It may reach nothing else
+# but NATS, so a dead letter sink changed by hand gets nothing either.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $prefix }}-channel-egress
+  namespace: {{ .Values.knative.namespace }}
+  labels:
+    {{- include "eventing.labels" (dict "ctx" . "component" "guard") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  podSelector:
+    matchLabels:
+      messaging.knative.dev/role: dispatcher
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {eventing.knative.dev/brokerRole: filter}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}
+          podSelector:
+            matchLabels:
+              {{- $guard | nindent 14 }}
       ports:
         - {port: 8080}
     - to:
         - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: kube-system}
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.nats.namespace }}}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.nats.podLabels | nindent 14 }}
       ports:
-        - {port: 53, protocol: UDP}
-        - {port: 53, protocol: TCP}
-    {{- /* The API server: its Service address (before NAT) and its endpoints (after). */}}
-    {{- with $apiService }}
-    - to:
-        - ipBlock: {cidr: {{ .spec.clusterIP }}/32}
-      ports:
-        {{- range .spec.ports }}
-        - {port: {{ .port }}, protocol: TCP}
-        {{- end }}
-    {{- end }}
-    {{- with $api }}
-    {{- range .subsets }}
-    - to:
-        {{- range .addresses }}
-        - ipBlock: {cidr: {{ .ip }}/32}
-        {{- end }}
-      ports:
-        {{- range .ports }}
-        - {port: {{ .port }}, protocol: TCP}
-        {{- end }}
-    {{- end }}
-    {{- end }}
-    {{- with .Values.knative.filterEgress.extra }}
+        - {port: {{ .Values.nats.port }}}
+    {{- with $common }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 {{- end }}

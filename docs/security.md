@@ -61,7 +61,7 @@ Each link in the chain only trusts the link before it:
 | Channel dispatcher | The broker ingress | NetworkPolicy `<ns>-<release>-channel` |
 | NATS | The JetStream channel's controller and dispatcher | NetworkPolicy `<ns>-<release>-nats` |
 | Broker filter | The channel dispatcher | NetworkPolicy `<ns>-<release>-broker-filter` |
-| Delivery guard | The broker filter | NetworkPolicy `<release>-guard`; the broker filter may send nowhere else (`<ns>-<release>-broker-filter-egress`) |
+| Delivery guard | The broker filter, and the channel dispatcher for dead letters | NetworkPolicy `<release>-guard`; the broker filter and the dispatcher may send nowhere else but to each other, the guard, NATS, DNS and the API server (`<ns>-<release>-broker-filter-egress`, `<ns>-<release>-channel-egress`) |
 | Subscriber sink | The guard, which sends only what the Trigger matched and the Subscription allows, signed by the ingress | Triggers made by the subscription controller, and the guard |
 
 ## Who is trusted
@@ -181,7 +181,8 @@ Knative's broker ingress, its channel and its broker filter accept any event fro
 - Nobody can post to the broker directly and skip the checks.
 - Nobody can read every org's events from NATS, or write to or delete the stream.
 - Replies are dropped. The guard passes only a sink's status back, never a reply event, and the broker ingress wouldn't let a reply in anyway. A subscriber can't inject events into other subscribers' streams.
-- Nobody but the broker filter reaches the guard, and the broker filter reaches nothing but the guard, DNS and the API server. So a Trigger whose subscriber was changed by hand still can't send events past the guard.
+- Nobody but the broker filter and the channel dispatcher, which sends dead letters, reaches the guard. Both reach nothing but each other, the guard, NATS, DNS and the API server. So a Trigger whose subscriber or dead letter sink was changed by hand still can't send events past the guard.
+- The API server's addresses are read from the `kubernetes` Service and Endpoints at install. If they change, Knative's pods lose the API server until the next `helm upgrade`; a stable range can be allowed with `knative.filterEgress.extra`.
 
 These policies cover parts that every Broker in the cluster shares, so Knative must be used by eventing only. The chart refuses to install if another namespace has a Broker. The policies stay behind on uninstall (`helm.sh/resource-policy: keep`), so the Broker is never left open. The README gives the removal order.
 

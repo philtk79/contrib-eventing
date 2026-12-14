@@ -155,7 +155,7 @@ flowchart LR
 2. The Trigger's filter matches the Subscription's types, orgs and sources.
 3. The guard checks the signature, then the org, type and source against the Subscription, which it watches in kcp with its own read-only identity, never through the Trigger. It checks the sink against the allowlist for the event's org, takes `pmsig` off and sends the event on. What fails is dropped and counted (`eventing_guard_dropped_total{reason}`); the guard answers 202, so Knative doesn't retry it.
 
-NetworkPolicies let only Knative's broker filter reach the guard, and the broker filter reach nothing but the guard. The ingress limits events per org and per provider, so one busy org can't push other orgs' events out of the shared stream. Details: [security](security.md#how-orgs-are-kept-apart).
+NetworkPolicies let only Knative's broker filter and channel dispatcher (for dead letters) reach the guard, and let them reach no sink themselves. The ingress limits events per org and per provider, so one busy org can't push other orgs' events out of the shared stream. Details: [security](security.md#how-orgs-are-kept-apart).
 
 Org-level and account-level subscriptions are on the [roadmap](roadmap.md).
 

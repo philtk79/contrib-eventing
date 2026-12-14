@@ -83,10 +83,11 @@ limits:
 knative:
   namespace: knative-eventing
   brokerIngress: http://broker-ingress.knative-eventing.svc.cluster.local
-  # The broker filter may send only to the delivery guard, so no Trigger
-  # reaches a sink past it. It still needs the API server, which the chart
-  # finds from the kubernetes Endpoints at install; add more egress rules here
-  # if your cluster needs them (tracing, another API server address).
+  # The broker filter and the channel dispatcher may send only to each other,
+  # the delivery guard and NATS, so no Trigger or dead letter reaches a sink
+  # past the guard. They still need the API server, which the chart finds from
+  # the kubernetes Endpoints at install; add more egress rules here if your
+  # cluster needs them (tracing, another API server address).
   filterEgress:
     enabled: true
     extra: []
