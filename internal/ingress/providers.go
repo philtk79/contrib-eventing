@@ -144,13 +144,7 @@ func (h *Handler) serveProvider(w http.ResponseWriter, r *http.Request, sender, 
 	}
 
 	e.SetSource(contract.ProviderSource(cluster, decl.APIExport))
-	if err := h.Forward(r.Context(), *e); err != nil {
-		h.Log.Error().Err(err).Str("org", org).Str("id", e.ID()).Msg("forwarding failed")
-		http.Error(w, "broker did not accept the event", http.StatusBadGateway)
-		return
-	}
-	h.Log.Info().Str("sender", sender).Str("provider", cluster).Str("org", org).Str("type", e.Type()).Str("id", e.ID()).Msg("forwarded")
-	w.WriteHeader(http.StatusAccepted)
+	h.send(w, r, e, sender, org, cluster)
 }
 
 // serviceAccountName turns the user of a ServiceAccount token into the

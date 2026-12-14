@@ -24,6 +24,7 @@ import (
 	"github.com/platform-mesh/contrib-eventing/internal/delivery/knative"
 	"github.com/platform-mesh/contrib-eventing/internal/ingress"
 	"github.com/platform-mesh/contrib-eventing/internal/publish"
+	"github.com/platform-mesh/contrib-eventing/internal/signing"
 	pmcontext "go.platform-mesh.io/golang-commons/context"
 
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -76,10 +77,25 @@ func runIngress(_ *cobra.Command, _ []string) { // coverage-ignore
 			ingress.NewJWTPrecheck(&ingress.TokenReviewer{Kube: kube, Audience: cfg.Audience}, cfg.Audience, ingress.FetchJWKS(jwksClient, restCfg.Host), log),
 			time.Minute, 1000),
 		Publishers: cfg.Publishers,
-		Log:        log,
+		Limits: &ingress.Limits{
+			PerOrg:      ingress.Limit{Rate: cfg.LimitPerOrg, Burst: cfg.LimitPerOrgBurst},
+			PerProvider: ingress.Limit{Rate: cfg.LimitPerProvider, Burst: cfg.LimitPerProviderBurst},
+		},
+		Log: log,
 		Forward: func(ctx context.Context, e cloudevents.Event) error {
 			return pub.Publish(ctx, broker, e)
 		},
+	}
+	if cfg.SigningKeys != "" {
+		keys, err := signing.LoadKeys(cfg.SigningKeys)
+		if err != nil {
+			log.Fatal().Err(err).Msg("unable to load the signing keys")
+		}
+		if h.Signer, err = signing.NewSigner(keys, cfg.SigningKeyID); err != nil {
+			log.Fatal().Err(err).Msg("unable to sign events")
+		}
+	} else {
+		log.Warn().Msg("no --signing-keys: events go out unsigned, and the delivery guard drops them")
 	}
 	if cfg.KCPKubeconfig != "" && cfg.CoreKubeconfig != "" {
 		h.Providers = startProviders(ctx, cfg)

@@ -240,6 +240,15 @@ type IngressConfig struct {
 	// ProviderDeniedNamespaces are runtime namespaces whose ServiceAccounts
 	// can't publish for providers, on top of the built-in ones.
 	ProviderDeniedNamespaces []string
+
+	// SigningKeys is a directory with the keys the ingress signs events
+	// with, one file per key, and SigningKeyID the one it signs with. The
+	// delivery guard drops events that aren't signed.
+	SigningKeys  string
+	SigningKeyID string
+	// Limits in events per second, with a burst on top; 0 is no limit.
+	LimitPerOrg, LimitPerProvider           float64
+	LimitPerOrgBurst, LimitPerProviderBurst int
 }
 
 func NewIngressConfig() IngressConfig {
@@ -265,4 +274,10 @@ func (c *IngressConfig) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&c.CoreKubeconfig, "core-kubeconfig", c.CoreKubeconfig, "kubeconfig for the workspace of the core.platform-mesh.io export, to read the bindings of providers' exports; empty turns /providers/ off")
 	fs.StringVar(&c.CoreEndpointSlice, "core-endpointslice", c.CoreEndpointSlice, "APIExportEndpointSlice of the core export")
 	fs.StringSliceVar(&c.ProviderDeniedNamespaces, "provider-denied-namespaces", c.ProviderDeniedNamespaces, deniedNamespacesUsage)
+	fs.StringVar(&c.SigningKeys, "signing-keys", c.SigningKeys, "directory with the keys events are signed with, one file per key; empty sends events unsigned, which the delivery guard drops")
+	fs.StringVar(&c.SigningKeyID, "signing-key-id", c.SigningKeyID, "the key in --signing-keys to sign with")
+	fs.Float64Var(&c.LimitPerOrg, "limit-per-org", c.LimitPerOrg, "events per second an org may get; 0 is no limit")
+	fs.IntVar(&c.LimitPerOrgBurst, "limit-per-org-burst", c.LimitPerOrgBurst, "events an org may get at once on top of --limit-per-org")
+	fs.Float64Var(&c.LimitPerProvider, "limit-per-provider", c.LimitPerProvider, "events per second a provider may send; 0 is no limit")
+	fs.IntVar(&c.LimitPerProviderBurst, "limit-per-provider-burst", c.LimitPerProviderBurst, "events a provider may send at once on top of --limit-per-provider")
 }

@@ -14,14 +14,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	cehttp "github.com/cloudevents/sdk-go/v2/protocol/http"
 
 	"github.com/platform-mesh/contrib-eventing/internal/contract"
+	"github.com/platform-mesh/contrib-eventing/internal/signing"
 	"go.platform-mesh.io/golang-commons/logger"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -65,9 +68,38 @@ type Handler struct {
 	// Providers is what the ingress needs to accept provider events. Without
 	// it /providers/ answers 404.
 	Providers *Providers
+	// Signer signs the labels of every accepted event for the delivery
+	// guard. Without it events go out unsigned, and the guard drops them.
+	Signer *signing.Signer
+	// Limits caps events per org and per provider. Nil is no limit.
+	Limits *Limits
 	// Forward hands an accepted event to the broker.
 	Forward func(ctx context.Context, e cloudevents.Event) error
 	Log     *logger.Logger
+}
+
+// send hands an accepted event of org to the broker, within the limits, and
+// answers the request. provider is empty for the platform's own adapters.
+func (h *Handler) send(w http.ResponseWriter, r *http.Request, e *cloudevents.Event, sender, org, provider string) {
+	if ok, wait := h.Limits.Allow(org, provider); !ok {
+		h.Log.Info().Str("sender", sender).Str("provider", provider).Str("org", org).Msg("over the limit")
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		http.Error(w, "too many events for this org or provider", http.StatusTooManyRequests)
+		return
+	}
+	if h.Signer != nil {
+		h.Signer.Sign(e)
+	} else {
+		// Whatever a publisher put there must not reach the guard.
+		e.SetExtension(signing.Extension, nil)
+	}
+	if err := h.Forward(r.Context(), *e); err != nil {
+		h.Log.Error().Err(err).Str("org", org).Str("id", e.ID()).Msg("forwarding failed")
+		http.Error(w, "broker did not accept the event", http.StatusBadGateway)
+		return
+	}
+	h.Log.Info().Str("sender", sender).Str("provider", provider).Str("org", org).Str("type", e.Type()).Str("id", e.ID()).Msg("forwarded")
+	w.WriteHeader(http.StatusAccepted)
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -107,14 +139,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing extension "+contract.OrgExtension, http.StatusBadRequest)
 		return
 	}
-
-	if err := h.Forward(r.Context(), *e); err != nil {
-		h.Log.Error().Err(err).Str("org", org).Str("id", e.ID()).Msg("forwarding failed")
-		http.Error(w, "broker did not accept the event", http.StatusBadGateway)
-		return
-	}
-	h.Log.Info().Str("sender", sender).Str("org", org).Str("type", e.Type()).Str("id", e.ID()).Msg("forwarded")
-	w.WriteHeader(http.StatusAccepted)
+	h.send(w, r, e, sender, org, "")
 }
 
 // authenticate answers the request itself if the sender has no valid token.
