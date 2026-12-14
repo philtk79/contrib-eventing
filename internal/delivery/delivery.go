@@ -43,3 +43,10 @@ func Name(cluster, subscription string) string {
 	sum := sha256.Sum256([]byte(cluster + "/" + subscription))
 	return "sub-" + hex.EncodeToString(sum[:])[:16]
 }
+
+// Paths of the delivery guard: Triggers deliver to GuardSinkPath + Name, and
+// their dead letter sink is GuardDeadLetterPath + Name.
+const (
+	GuardSinkPath       = "/s/"
+	GuardDeadLetterPath = "/d/"
+)

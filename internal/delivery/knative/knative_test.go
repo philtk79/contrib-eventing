@@ -35,13 +35,13 @@ func TestTriggerSpec(t *testing.T) {
 			map[string]any{"exact": map[string]any{"type": "a"}},
 			map[string]any{"exact": map[string]any{"type": "b"}},
 		}}},
-		"subscriber": map[string]any{"uri": "http://sink"},
+		"subscriber": map[string]any{"uri": "http://guard/s/t"},
 		"delivery": map[string]any{
 			"retry":         int64(3),
 			"backoffPolicy": "exponential",
 			"backoffDelay":  "PT0.2S",
 		},
-	}, triggerSpec(sub))
+	}, triggerSpec(sub, "http://guard/s/t", "http://guard/d/t"))
 }
 
 func TestTriggerSpecBackoff(t *testing.T) {
@@ -51,13 +51,13 @@ func TestTriggerSpecBackoff(t *testing.T) {
 		Sink:   v1alpha1.Sink{URI: "http://sink"},
 	}}
 	// No delivery: the Trigger takes the Broker's.
-	assert.NotContains(t, triggerSpec(sub), "delivery")
+	assert.NotContains(t, triggerSpec(sub, "http://guard/s/t", "http://guard/d/t"), "delivery")
 
 	// A delivery always has a backoff, the Subscription's or the default.
 	sub.Spec.Delivery = &v1alpha1.Delivery{}
-	assert.Equal(t, map[string]any{"backoffPolicy": "exponential", "backoffDelay": "PT0.2S"}, triggerSpec(sub)["delivery"])
+	assert.Equal(t, map[string]any{"backoffPolicy": "exponential", "backoffDelay": "PT0.2S"}, triggerSpec(sub, "http://guard/s/t", "http://guard/d/t")["delivery"])
 	sub.Spec.Delivery = &v1alpha1.Delivery{BackoffPolicy: &policy, BackoffDelay: &delay}
-	assert.Equal(t, map[string]any{"backoffPolicy": "linear", "backoffDelay": "PT1S"}, triggerSpec(sub)["delivery"])
+	assert.Equal(t, map[string]any{"backoffPolicy": "linear", "backoffDelay": "PT1S"}, triggerSpec(sub, "http://guard/s/t", "http://guard/d/t")["delivery"])
 }
 
 func TestTriggerSpecDeadLetters(t *testing.T) {
@@ -74,8 +74,8 @@ func TestTriggerSpecDeadLetters(t *testing.T) {
 		"backoffPolicy":  "exponential",
 		"backoffDelay":   "PT0.2S",
 		"timeout":        "PT10S",
-		"deadLetterSink": map[string]any{"uri": "http://dead-letters"},
-	}, triggerSpec(sub)["delivery"])
+		"deadLetterSink": map[string]any{"uri": "http://guard/d/t"},
+	}, triggerSpec(sub, "http://guard/s/t", "http://guard/d/t")["delivery"])
 }
 
 func TestEnsureBroker(t *testing.T) {
@@ -88,6 +88,26 @@ func TestEnsureBroker(t *testing.T) {
 	br := &unstructured.Unstructured{}
 	br.SetGroupVersionKind(brokerGVK)
 	require.NoError(t, b.Client.Get(ctx, ctrlruntimeclient.ObjectKey{Namespace: "contrib-eventing", Name: BrokerName}, br))
+}
+
+// The Trigger delivers to the guard, never to the sink.
+func TestEnsureDeliversToTheGuard(t *testing.T) {
+	ctx := context.Background()
+	b := &Backend{Client: fake.NewClientBuilder().Build(), Namespace: "contrib-eventing", GuardURL: "http://guard.example/"}
+	sub := &v1alpha1.Subscription{Spec: v1alpha1.SubscriptionSpec{
+		Filter:   v1alpha1.Filter{Types: []string{"a"}},
+		Sink:     v1alpha1.Sink{URI: "https://sink.example"},
+		Delivery: &v1alpha1.Delivery{DeadLetterSink: &v1alpha1.Sink{URI: "https://dead.example"}},
+	}}
+	_, err := b.Ensure(ctx, "sub-1", sub)
+	require.NoError(t, err)
+	tr := &unstructured.Unstructured{}
+	tr.SetGroupVersionKind(triggerGVK)
+	require.NoError(t, b.Client.Get(ctx, ctrlruntimeclient.ObjectKey{Namespace: "contrib-eventing", Name: "sub-1"}, tr))
+	uri, _, _ := unstructured.NestedString(tr.Object, "spec", "subscriber", "uri")
+	assert.Equal(t, "http://guard.example/s/sub-1", uri)
+	dead, _, _ := unstructured.NestedString(tr.Object, "spec", "delivery", "deadLetterSink", "uri")
+	assert.Equal(t, "http://guard.example/d/sub-1", dead)
 }
 
 func TestEnsureRejected(t *testing.T) {
@@ -121,7 +141,7 @@ func TestTriggerSpecWithOrgs(t *testing.T) {
 	assert.Equal(t, []any{
 		map[string]any{"any": []any{map[string]any{"exact": map[string]any{"type": "a"}}}},
 		map[string]any{"any": []any{map[string]any{"exact": map[string]any{"pmorg": "acme"}}}},
-	}, triggerSpec(sub)["filters"])
+	}, triggerSpec(sub, "http://guard/s/t", "http://guard/d/t")["filters"])
 }
 
 func TestTriggerSpecWithSources(t *testing.T) {
@@ -132,5 +152,5 @@ func TestTriggerSpecWithSources(t *testing.T) {
 	assert.Equal(t, []any{
 		map[string]any{"any": []any{map[string]any{"exact": map[string]any{"type": "a"}}}},
 		map[string]any{"any": []any{map[string]any{"exact": map[string]any{"source": "platform-mesh.io/providers/c1/backup.example.io"}}}},
-	}, triggerSpec(sub)["filters"])
+	}, triggerSpec(sub, "http://guard/s/t", "http://guard/d/t")["filters"])
 }

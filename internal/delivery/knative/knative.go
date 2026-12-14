@@ -11,6 +11,7 @@ package knative
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/platform-mesh/contrib-eventing/api/v1alpha1"
 	"github.com/platform-mesh/contrib-eventing/internal/contract"
@@ -44,6 +45,10 @@ type Backend struct {
 	Client ctrlruntimeclient.Client
 	// Namespace holds the Broker and the Triggers.
 	Namespace string
+	// GuardURL is the delivery guard. Triggers deliver to it, with the
+	// delivery's name in the path, never to the sink: the guard checks every
+	// event again and sends it on.
+	GuardURL string
 }
 
 // Ensure makes sure the Broker exists and the Subscription has a Trigger, and
@@ -59,7 +64,7 @@ func (b *Backend) Ensure(ctx context.Context, trigger string, sub *v1alpha1.Subs
 	t.SetName(trigger)
 	_, err := controllerutil.CreateOrUpdate(ctx, b.Client, t, func() error {
 		t.SetAnnotations(map[string]string{"eventing.platform-mesh.io/subscription": sub.Name})
-		return unstructured.SetNestedMap(t.Object, triggerSpec(sub), "spec")
+		return unstructured.SetNestedMap(t.Object, triggerSpec(sub, b.guard(delivery.GuardSinkPath, trigger), b.guard(delivery.GuardDeadLetterPath, trigger)), "spec")
 	})
 	if apierrors.IsBadRequest(err) || apierrors.IsInvalid(err) {
 		// Knative's webhook rejected the Trigger, for example a timeout that
@@ -92,12 +97,19 @@ func (b *Backend) ensureBroker(ctx context.Context) error {
 	return nil
 }
 
-// triggerSpec translates a Subscription into a Trigger spec. Knative delivers
-// an event only if every filter matches: one for the types, one for the orgs.
+// guard is the guard's URL for the delivery name under path.
+func (b *Backend) guard(path, name string) string {
+	return strings.TrimSuffix(b.GuardURL, "/") + path + name
+}
+
+// triggerSpec translates a Subscription into a Trigger spec, which delivers
+// to sink and deadLetter, the guard's URLs for the Subscription. Knative
+// delivers an event only if every filter matches: one for the types, one for
+// the orgs. The filters are the first check, the guard the second.
 // Triggers cannot tell replies apart, so replies are blocked in front of the
 // Broker (see the NetworkPolicy in config/deploy/eventing.yaml). Without a
 // delivery the Trigger takes the Broker's, which is complete.
-func triggerSpec(sub *v1alpha1.Subscription) map[string]any {
+func triggerSpec(sub *v1alpha1.Subscription, sink, deadLetter string) map[string]any {
 	filters := []any{anyOf("type", sub.Spec.Filter.Types)}
 	if len(sub.Spec.Filter.Orgs) > 0 {
 		filters = append(filters, anyOf(contract.OrgExtension, sub.Spec.Filter.Orgs))
@@ -108,7 +120,7 @@ func triggerSpec(sub *v1alpha1.Subscription) map[string]any {
 	spec := map[string]any{
 		"broker":     BrokerName,
 		"filters":    filters,
-		"subscriber": map[string]any{"uri": sub.Spec.Sink.URI},
+		"subscriber": map[string]any{"uri": sink},
 	}
 	if d := sub.Spec.Delivery; d != nil {
 		delivery := map[string]any{
@@ -128,7 +140,7 @@ func triggerSpec(sub *v1alpha1.Subscription) map[string]any {
 			delivery["timeout"] = *d.Timeout
 		}
 		if d.DeadLetterSink != nil {
-			delivery["deadLetterSink"] = map[string]any{"uri": d.DeadLetterSink.URI}
+			delivery["deadLetterSink"] = map[string]any{"uri": deadLetter}
 		}
 		spec["delivery"] = delivery
 	}

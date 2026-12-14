@@ -52,6 +52,13 @@ type SubscriptionControllerConfig struct {
 	// IngressTokenLifetime is how long its token is valid.
 	IngressKCPSecret     string
 	IngressTokenLifetime time.Duration
+
+	// GuardURL is the delivery guard; every Trigger delivers to it, never to
+	// a sink. GuardKCPSecret is the Secret the controller writes the guard's
+	// own kcp kubeconfig into, read-only for Subscriptions; empty turns it
+	// off. Its token lives as long as the ingress'.
+	GuardURL       string
+	GuardKCPSecret string
 }
 
 // builtinProviderDeniedNamespaces are shared with the platform: anyone who can
@@ -85,6 +92,7 @@ func NewSubscriptionControllerConfig() SubscriptionControllerConfig {
 		IngressURL:             "http://eventing-ingress.platform-mesh-system.svc.cluster.local",
 
 		IngressTokenLifetime: 24 * time.Hour,
+		GuardURL:             "http://eventing-guard.platform-mesh-system.svc.cluster.local",
 	}
 }
 
@@ -101,7 +109,9 @@ func (c *SubscriptionControllerConfig) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&c.IngressURL, "ingress-url", c.IngressURL, "where providers post events, for the status of their EventPublishers")
 	fs.StringSliceVar(&c.ProviderDeniedNamespaces, "provider-denied-namespaces", c.ProviderDeniedNamespaces, deniedNamespacesUsage)
 	fs.StringVar(&c.IngressKCPSecret, "ingress-kcp-secret", c.IngressKCPSecret, "existing Secret to write the ingress' read-only kcp kubeconfig into; empty turns it off")
-	fs.DurationVar(&c.IngressTokenLifetime, "ingress-token-lifetime", c.IngressTokenLifetime, "how long the ingress' kcp token is valid; it is renewed at half of it")
+	fs.DurationVar(&c.IngressTokenLifetime, "ingress-token-lifetime", c.IngressTokenLifetime, "how long the kcp tokens of the ingress and the guard are valid; they are renewed at half of it")
+	fs.StringVar(&c.GuardURL, "guard-url", c.GuardURL, "the delivery guard, which every Trigger delivers to")
+	fs.StringVar(&c.GuardKCPSecret, "guard-kcp-secret", c.GuardKCPSecret, "existing Secret to write the guard's read-only kcp kubeconfig into; empty turns it off")
 }
 
 type KCPSetupConfig struct {
@@ -223,6 +233,45 @@ func (c *OpenFGAAdapterConfig) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&c.Namespace, "namespace", c.Namespace, "namespace of the state ConfigMap (default from POD_NAMESPACE)")
 	fs.StringVar(&c.CoreKubeconfig, "core-kubeconfig", c.CoreKubeconfig, "kubeconfig for the workspace of the core.platform-mesh.io export, to read account paths; empty leaves them out")
 	fs.StringVar(&c.CoreEndpointSlice, "core-endpointslice", c.CoreEndpointSlice, "APIExportEndpointSlice to read AccountInfo through")
+}
+
+// GuardConfig is the delivery guard's.
+type GuardConfig struct {
+	ListenAddress string
+	// KCPKubeconfig is the guard's own, read-only for Subscriptions through
+	// EndpointSlice.
+	KCPKubeconfig string
+	EndpointSlice string
+	// SigningKeys is a directory with the keys the ingress signs with.
+	SigningKeys string
+	// AllowedSinkHosts, OrgSinkHosts and AllowPlainHTTPSinks as for the
+	// subscription controller; the guard checks them again for every event.
+	AllowedSinkHosts    []string
+	OrgSinkHosts        string
+	AllowPlainHTTPSinks bool
+	// SinkTimeout is the longest the guard waits for a sink.
+	SinkTimeout time.Duration
+}
+
+func NewGuardConfig() GuardConfig {
+	return GuardConfig{
+		ListenAddress: ":8080",
+		KCPKubeconfig: "/kcp/kubeconfig",
+		EndpointSlice: "eventing.platform-mesh.io",
+		SigningKeys:   "/signing",
+		SinkTimeout:   5 * time.Minute,
+	}
+}
+
+func (c *GuardConfig) AddFlags(fs *pflag.FlagSet) {
+	fs.StringVar(&c.ListenAddress, "listen-address", c.ListenAddress, "address Knative delivers to")
+	fs.StringVar(&c.KCPKubeconfig, "kcp-kubeconfig", c.KCPKubeconfig, "the guard's kubeconfig for eventing's workspace in kcp")
+	fs.StringVar(&c.EndpointSlice, "apiexport-endpointslice", c.EndpointSlice, "APIExportEndpointSlice to read Subscriptions through")
+	fs.StringVar(&c.SigningKeys, "signing-keys", c.SigningKeys, "directory with the keys the ingress signs events with, one file per key")
+	fs.StringSliceVar(&c.AllowedSinkHosts, "allowed-sink-hosts", c.AllowedSinkHosts, "hosts sinks and dead letter sinks may point at for every org, exact or *.suffix; empty allows none")
+	fs.StringVar(&c.OrgSinkHosts, "org-sink-hosts", c.OrgSinkHosts, `hosts sinks may point at for some orgs only, as JSON: [{"host": "*.acme.example", "orgs": ["acme"]}]`)
+	fs.BoolVar(&c.AllowPlainHTTPSinks, "allow-plain-http-sinks", c.AllowPlainHTTPSinks, "let sinks and dead letter sinks use http instead of https")
+	fs.DurationVar(&c.SinkTimeout, "sink-timeout", c.SinkTimeout, "the longest the guard waits for a sink; a Subscription's own timeout is shorter")
 }
 
 type IngressConfig struct {

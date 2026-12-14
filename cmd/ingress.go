@@ -30,6 +30,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -46,6 +47,7 @@ func init() {
 }
 
 func runIngress(_ *cobra.Command, _ []string) { // coverage-ignore
+	ctrl.SetLogger(log.ComponentLogger("controller-runtime").Logr())
 	cfg := ingressCfg
 	ctx, _, shutdown := pmcontext.StartContext(log, cfg, defaultCfg.ShutdownTimeout)
 	defer shutdown()
@@ -114,13 +116,14 @@ func runIngress(_ *cobra.Command, _ []string) { // coverage-ignore
 }
 
 // waitForFile waits until path exists, and reports false if ctx ended first.
-func waitForFile(ctx context.Context, path string) bool { // coverage-ignore
+// meanwhile says what doesn't work until then.
+func waitForFile(ctx context.Context, path, meanwhile string) bool { // coverage-ignore
 	for logged := false; ; logged = true {
 		if _, err := os.Stat(path); err == nil {
 			return true
 		}
 		if !logged {
-			log.Info().Str("file", path).Msg("waiting for the kcp kubeconfig; providers get 503 until it is there")
+			log.Info().Str("file", path).Msg("waiting for the kcp kubeconfig; " + meanwhile)
 		}
 		select {
 		case <-ctx.Done():
@@ -148,7 +151,7 @@ func startProviders(ctx context.Context, cfg config.IngressConfig) *ingress.Prov
 	decls.EndpointSlice, decls.Log = cfg.ProvidersEndpointSlice, log
 	owners := &claims.Index{}
 	go func() {
-		if !waitForFile(ctx, cfg.KCPKubeconfig) {
+		if !waitForFile(ctx, cfg.KCPKubeconfig, "providers get 503 until it is there") {
 			return
 		}
 		kcpCfg, err := clientcmd.BuildConfigFromFlags("", cfg.KCPKubeconfig)
