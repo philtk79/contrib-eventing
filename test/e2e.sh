@@ -326,10 +326,11 @@ code=$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$host:$PORT:$INGRESS_A
 
 log "Replies from a sink don't reach other subscribers"
 # A sink that answers every snapshot with a forged grant. Knative takes such an
-# answer as a reply and sends it to the broker, which must not accept it. The
-# sink doesn't get grants itself, so a reply that gets through can't loop.
-# Knative counts the blocked reply as a failed delivery: the sink got the event
-# once, and the event also goes to the dead letter sink.
+# answer as a reply and would send it to the broker, which must not accept it.
+# The sink doesn't get grants itself, so a reply that gets through can't loop.
+# The delivery guard passes only the sink's status back, so Knative never sees
+# the reply: the sink gets the event once, and nothing goes to the dead letter
+# sink.
 forged=forged-reply-$RANDOM
 kind_kubectl apply -f - >/dev/null <<YAML
 apiVersion: v1
@@ -384,11 +385,8 @@ sleep 20
 [[ $(sink_logs | grep -c "id: $forged" || true) == 0 ]] && pass "forged reply blocked" || fail "a forged reply reached event-display"
 got=$(kind_kubectl -n eventing-demo-sink exec reply-sink -- cat /tmp/got 2>/dev/null || true)
 [[ $(wc -l <<<"$got") == 1 && -n $got ]] && pass "the replying sink got the snapshot once" || fail "replying sink got: $got"
-# The blocked reply fails only when connecting times out, once per attempt.
-replied() { sink_logs | grep -c "knativeerrordest: http://broker-ingress.knative-eventing.svc.cluster.local/$NS/default" || true; }
-has_replied() { (($(replied) > replied_before)); }
-wait_for "the snapshot at the dead letter sink" 240 has_replied
-[[ $(replied) == $((replied_before + 1)) ]] && pass "the snapshot also went to the dead letter sink" ||
+replied() { sink_logs | grep -c "knativeerrordest: http://broker-ingress" || true; }
+[[ $(replied) == "$replied_before" ]] && pass "the guard dropped the reply, no dead letter" ||
   fail "dead letters for the reply: $(($(replied) - replied_before))"
 add_member --remove "$DEMO_USER" member
 admin delete subscription e2e-replies --timeout=60s >/dev/null
@@ -411,10 +409,12 @@ spec:
 YAML
 dead_ready() { [[ $(admin get subscription e2e-dead-letters -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}') == True ]]; }
 wait_for "dead letter Subscription ready" 60 dead_ready
-timeout=$(kind_kubectl -n "$NS" get triggers -o json | jq -r --arg u "$dead" '.items[] | select(.spec.subscriber.uri == $u) | .spec.delivery.timeout')
+timeout=$(kind_kubectl -n "$NS" get triggers -o json |
+  jq -r '.items[] | select(.metadata.annotations["eventing.platform-mesh.io/subscription"] == "e2e-dead-letters") | .spec.delivery.timeout')
 [[ $timeout == PT5S ]] && pass "timeout on the Trigger" || fail "Trigger timeout: $timeout"
 sleep 5
-# Knative marks dead letters with the destination that failed.
+# Knative marks dead letters with the destination that failed; the guard puts
+# the Subscription's sink there, not itself.
 dead_letters() { sink_logs | grep -c "knativeerrordest: $dead" || true; }
 before=$(dead_letters)
 add_member "$DEMO_USER" member

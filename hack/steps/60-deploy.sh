@@ -7,6 +7,9 @@
 # Sinks may only point at these hosts: the demo sinks, comma separated, exact
 # or *.suffix.
 ALLOWED_SINK_HOSTS=${ALLOWED_SINK_HOSTS:-*.eventing-demo-sink.svc.cluster.local}
+# Hosts sinks may point at for some orgs only, as JSON. test/isolation-e2e.sh
+# checks this one, allowed for the demo org only.
+ORG_SINK_HOSTS=${ORG_SINK_HOSTS:-$(jq -nc --arg org "$ORG" '[{host: "*.eventing-demo-org-sink.svc.cluster.local", orgs: [$org]}]')}
 TRAEFIK_SERVICE=${TRAEFIK_SERVICE:-platform-mesh-prerequisites-traefik}
 
 # Both adapters use the same user claim as security-operator and iam-service, so
@@ -89,7 +92,7 @@ fi
 log "Applying ManagedProvider $PROVIDER (component $COMPONENT_VERSION, user claim $USER_CLAIM)"
 jq -n --arg ns "$NS" --arg name "$PROVIDER" --arg version "$COMPONENT_VERSION" --arg component "$COMPONENT" \
   --arg registry "http://$REGISTRY:5000/ocm" --arg image "$IMAGE_TAGGED" --arg domain "$BASE_DOMAIN" \
-  --arg sinks "$ALLOWED_SINK_HOSTS" --arg claim "$USER_CLAIM" --argjson aliases "$host_aliases" '{
+  --arg sinks "$ALLOWED_SINK_HOSTS" --argjson orgsinks "$ORG_SINK_HOSTS" --arg claim "$USER_CLAIM" --argjson aliases "$host_aliases" '{
   apiVersion: "providers.platform-mesh.io/v1alpha1",
   kind: "ManagedProvider",
   metadata: {name: $name, namespace: $ns},
@@ -106,6 +109,7 @@ jq -n --arg ns "$NS" --arg name "$PROVIDER" --arg version "$COMPONENT_VERSION" -
         # test/e2e.sh checks the Gateway route.
         httpRoute: {enabled: true, baseDomain: $domain},
         allowedSinkHosts: ($sinks | split(",")),
+        orgSinkHosts: $orgsinks,
         # The demo sinks are plain http Services in the kind cluster.
         allowPlainHTTPSinks: true,
         userClaim: $claim,
