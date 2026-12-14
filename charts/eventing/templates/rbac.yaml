@@ -10,14 +10,16 @@ rules:
   - apiGroups: [eventing.knative.dev]
     resources: [brokers, triggers]
     verbs: [get, list, watch, create, update, patch, delete]
-  {{- if .Values.core.kubeconfigSecret }}
-  # The ingress' kcp kubeconfig. The chart creates it, so the controller
-  # needs no right to create Secrets.
+  # The kcp kubeconfigs of the guard and the ingress. The chart creates them,
+  # so the controller needs no right to create Secrets.
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames: [{{ include "eventing.ingressKCPSecret" . }}]
+    resourceNames:
+      - {{ include "eventing.guardKCPSecret" . }}
+      {{- if .Values.core.kubeconfigSecret }}
+      - {{ include "eventing.ingressKCPSecret" . }}
+      {{- end }}
     verbs: [get, update]
-  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

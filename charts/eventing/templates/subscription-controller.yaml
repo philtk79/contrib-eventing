@@ -41,8 +41,13 @@ spec:
             - --kcp-kubeconfig=/kcp/{{ .Values.kcp.kubeconfigKey }}
             - --apiexport-endpointslice={{ .Values.kcp.apiExportEndpointSlice }}
             - --allowed-sink-hosts={{ join "," .Values.allowedSinkHosts }}
+            - '--org-sink-hosts={{ toJson .Values.orgSinkHosts }}'
             - --allow-plain-http-sinks={{ .Values.allowPlainHTTPSinks }}
             - --ingress-url={{ include "eventing.ingressURL" . }}
+            # Every Trigger delivers to the guard, which forwards to the sink.
+            - --guard-url={{ include "eventing.guardURL" . }}
+            # The guard's own kcp identity, read-only for Subscriptions.
+            - --guard-kcp-secret={{ include "eventing.guardKCPSecret" . }}
             {{- with .Values.providers.deniedNamespaces }}
             - --provider-denied-namespaces={{ join "," . }}
             {{- end }}

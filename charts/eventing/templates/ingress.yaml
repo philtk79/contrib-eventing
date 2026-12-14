@@ -29,6 +29,13 @@ spec:
             - ingress
             - --publishers={{ join "," $publishers }}
             - --broker-ingress={{ .Values.knative.brokerIngress }}
+            # Signs every event, so the guard can tell its labels weren't changed.
+            - --signing-keys=/signing
+            - --signing-key-id={{ .Values.signing.keyID }}
+            - --limit-per-org={{ .Values.limits.perOrg.rate }}
+            - --limit-per-org-burst={{ .Values.limits.perOrg.burst }}
+            - --limit-per-provider={{ .Values.limits.perProvider.rate }}
+            - --limit-per-provider-burst={{ .Values.limits.perProvider.burst }}
             {{- with .Values.providers.deniedNamespaces }}
             - --provider-denied-namespaces={{ join "," . }}
             {{- end }}
@@ -46,19 +53,22 @@ spec:
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
           ports:
             - containerPort: 8080
-          {{- if .Values.core.kubeconfigSecret }}
           volumeMounts:
+            - {name: signing, mountPath: /signing, readOnly: true}
+            {{- if .Values.core.kubeconfigSecret }}
             - {name: kcp, mountPath: /kcp, readOnly: true}
             - {name: core, mountPath: /core, readOnly: true}
-          {{- end }}
+            {{- end }}
           securityContext:
             {{- include "eventing.containerSecurityContext" . | nindent 12 }}
           {{- with .Values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-      {{- if .Values.core.kubeconfigSecret }}
       volumes:
+        - name: signing
+          secret: {secretName: {{ include "eventing.signingSecret" . }}}
+        {{- if .Values.core.kubeconfigSecret }}
         # The whole Secret, because the kubeconfig reads the renewed token from
         # the file next to it. Optional: on a new install it comes after the
         # ingress starts.
@@ -66,7 +76,7 @@ spec:
           secret: {secretName: {{ include "eventing.ingressKCPSecret" . }}, optional: true}
         - name: core
           secret: {secretName: {{ .Values.core.kubeconfigSecret }}}
-      {{- end }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

@@ -40,6 +40,15 @@ userClaim: email
 # allows none.
 allowedSinkHosts: []
 
+# Hosts sinks and dead letter sinks may point at for some orgs only, exact or
+# *.suffix. A Subscription may use one only if it names its orgs in
+# filter.orgs and the entry covers all of them; the delivery guard checks the
+# same for every event. Example:
+#   orgSinkHosts:
+#     - host: "*.acme.example"
+#       orgs: [acme]
+orgSinkHosts: []
+
 # Lets sinks and dead letter sinks use http. Events carry user ids and names,
 # so leave this off unless the network to the sinks is trusted.
 allowPlainHTTPSinks: false
@@ -57,9 +66,30 @@ httpRoute:
     namespace: platform-mesh-system
     sectionName: terminate-services
 
+# The ingress signs every event with this key from the <release>-signing
+# Secret, which the chart makes at install. The guard accepts every key in the
+# Secret, so a rotation adds a key, points keyID at it, and removes the old
+# one later. See docs/security.md.
+signing:
+  keyID: k1
+
+# Events per second (rate) and at once (burst) the ingress lets through, per
+# org and per provider workspace. Over it, senders get 429 with Retry-After.
+# 0 is no limit. The defaults are well above what the whole platform sends.
+limits:
+  perOrg: {rate: 1000, burst: 2000}
+  perProvider: {rate: 1000, burst: 2000}
+
 knative:
   namespace: knative-eventing
   brokerIngress: http://broker-ingress.knative-eventing.svc.cluster.local
+  # The broker filter may send only to the delivery guard, so no Trigger
+  # reaches a sink past it. It still needs the API server, which the chart
+  # finds from the kubernetes Endpoints at install; add more egress rules here
+  # if your cluster needs them (tracing, another API server address).
+  filterEgress:
+    enabled: true
+    extra: []
 
 # NATS JetStream behind the Knative channel. It has no authentication, so the
 # chart limits who may connect with a NetworkPolicy, and the install fails if

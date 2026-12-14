@@ -1,0 +1,86 @@
+{{- $c := dict "ctx" . "component" "guard" }}
+# The delivery guard. Every Trigger delivers to it, and it forwards an event to
+# the sink only if the event's signed org, type and source match the
+# Subscription, which it reads from kcp on its own. The Trigger's filter is the
+# first check, the guard the second, so one wrong filter leaks nothing.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "eventing.name" $c }}
+  labels:
+    {{- include "eventing.labels" $c | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "eventing.selectorLabels" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "eventing.selectorLabels" $c | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "eventing.name" $c }}
+      # It talks to kcp with its own kubeconfig, never to this cluster's API.
+      automountServiceAccountToken: false
+      {{- include "eventing.podSpec" . | nindent 6 }}
+      containers:
+        - name: guard
+          image: {{ include "eventing.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - guard
+            - --kcp-kubeconfig=/kcp/kubeconfig
+            - --apiexport-endpointslice={{ .Values.kcp.apiExportEndpointSlice }}
+            - --signing-keys=/signing
+            - --allowed-sink-hosts={{ join "," .Values.allowedSinkHosts }}
+            - '--org-sink-hosts={{ toJson .Values.orgSinkHosts }}'
+            - --allow-plain-http-sinks={{ .Values.allowPlainHTTPSinks }}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: metrics, containerPort: 9090}
+          # Ready once it has read the Subscriptions. Until then it answers
+          # 503, so Knative retries.
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8090}
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8090}
+          volumeMounts:
+            - {name: kcp, mountPath: /kcp, readOnly: true}
+            - {name: signing, mountPath: /signing, readOnly: true}
+          securityContext:
+            {{- include "eventing.containerSecurityContext" . | nindent 12 }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        # Written by the subscription controller. Optional: on a new install it
+        # comes after the guard starts. The whole Secret, because the
+        # kubeconfig reads the renewed token from the file next to it.
+        - name: kcp
+          secret: {secretName: {{ include "eventing.guardKCPSecret" . }}, optional: true}
+        - name: signing
+          secret: {secretName: {{ include "eventing.signingSecret" . }}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "eventing.name" $c }}
+  labels:
+    {{- include "eventing.labels" $c | nindent 4 }}
+spec:
+  selector:
+    {{- include "eventing.selectorLabels" $c | nindent 4 }}
+  ports:
+    - {name: http, port: 80, targetPort: 8080}
+---
+# The guard's own kcp kubeconfig, read-only for Subscriptions. The chart
+# creates it empty and the subscription controller fills it in, like the
+# ingress' one.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "eventing.guardKCPSecret" . }}
+  labels:
+    {{- include "eventing.labels" $c | nindent 4 }}
+type: Opaque

@@ -1,5 +1,6 @@
 {{- /*
-helm test: checks that only eventing's ingress gets events into the broker.
+helm test: checks that only eventing's ingress gets events into the broker,
+and that only the broker filter reaches the delivery guard.
 All of that rests on NetworkPolicies, which do nothing if the CNI doesn't
 enforce them, and on the NATS policy. This pod has none of the ingress' labels,
 so every connection below must fail.
@@ -37,6 +38,7 @@ spec:
           }
           check "Knative broker ingress" broker-ingress.{{ .Values.knative.namespace }}.svc.cluster.local 80
           check "Knative broker filter" broker-filter.{{ .Values.knative.namespace }}.svc.cluster.local 80
+          check "delivery guard" {{ include "eventing.name" (dict "ctx" . "component" "guard") }}.{{ .Release.Namespace }}.svc.cluster.local 80
           check "NATS" nats.{{ .Values.nats.namespace }}.svc.cluster.local {{ .Values.nats.port }}
           # The same probe must reach something that is open, or a broken
           # network would pass the test.

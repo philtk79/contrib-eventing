@@ -143,7 +143,9 @@ would get them. To remove eventing completely, in this order:
    `kubectl -n knative-eventing delete networkpolicy -l app.kubernetes.io/name=eventing,app.kubernetes.io/instance=eventing`,
    and the same with `-n nats-io`.
 5. What else is left: the adapters' state ConfigMaps
-   (`eventing-*-adapter-state`) and the core connection.
+   (`eventing-*-adapter-state`), the signing keys (`<release>-signing`, kept
+   so events in flight stay valid across a reinstall) and the core
+   connection.
 
 `hack/uninstall.sh` does it in that order.
 

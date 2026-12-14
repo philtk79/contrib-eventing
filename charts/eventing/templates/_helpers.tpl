@@ -25,6 +25,20 @@ helm.sh/chart: {{ printf "%s-%s" .ctx.Chart.Name .ctx.Chart.Version | replace "+
 {{ include "eventing.name" (dict "ctx" . "component" "ingress") }}-kcp
 {{- end }}
 
+{{/* The guard's own kcp kubeconfig, which the subscription controller writes. */}}
+{{- define "eventing.guardKCPSecret" -}}
+{{ include "eventing.name" (dict "ctx" . "component" "guard") }}-kcp
+{{- end }}
+
+{{- define "eventing.guardURL" -}}
+http://{{ include "eventing.name" (dict "ctx" . "component" "guard") }}.{{ .Release.Namespace }}.svc.cluster.local
+{{- end }}
+
+{{/* The keys the ingress signs events with and the guard checks them with. */}}
+{{- define "eventing.signingSecret" -}}
+{{ include "eventing.name" (dict "ctx" . "component" "signing") }}
+{{- end }}
+
 {{- define "eventing.ingressURL" -}}
 http://{{ include "eventing.name" (dict "ctx" . "component" "ingress") }}.{{ .Release.Namespace }}.svc.cluster.local
 {{- end }}

@@ -25,6 +25,9 @@
 {{- fail (printf "ConfigMap %s/config-nats is missing: the JetStream channel doesn't know where NATS is" .Values.knative.namespace) }}
 {{- end }}
 {{- end }}
+{{- if or (contains "." .Values.signing.keyID) (not .Values.signing.keyID) }}
+{{- fail "signing.keyID must be set and must not contain a dot" }}
+{{- end }}
 {{- if not .Values.kcp.kubeconfigSecret }}
 {{- fail "kcp.kubeconfigSecret must name the provider kubeconfig Secret" }}
 {{- end }}

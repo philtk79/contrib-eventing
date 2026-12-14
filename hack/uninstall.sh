@@ -80,6 +80,8 @@ for policy_ns in knative-eventing nats-io; do
   kind_kubectl -n "$policy_ns" delete networkpolicy -l "app.kubernetes.io/name=eventing,app.kubernetes.io/instance=$PROVIDER" \
     --ignore-not-found >/dev/null
 done
+# Kept so events in flight stay valid across reinstalls.
+kind_kubectl -n "$NS" delete secret "$PROVIDER-signing" --ignore-not-found >/dev/null
 kind_kubectl -n "$NS" delete configmap eventing-openfga-adapter-state eventing-keycloak-adapter-state --ignore-not-found >/dev/null
 # The reader Secret is the stopgap's, so it goes only if the stopgap ran.
 if [[ -n $stopgap ]]; then
