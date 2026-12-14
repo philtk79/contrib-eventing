@@ -3,7 +3,7 @@ Copyright The Platform Mesh Authors.
 SPDX-License-Identifier: Apache-2.0
 */
 
-package ingressidentity
+package kcpidentity
 
 import (
 	"context"
@@ -65,7 +65,7 @@ func newEnv(t *testing.T) *env {
 			},
 			SubResourceCreate: func(_ context.Context, _ ctrlruntimeclient.Client, sub string, obj, subObj ctrlruntimeclient.Object, _ ...ctrlruntimeclient.SubResourceCreateOption) error {
 				require.Equal(t, "token", sub)
-				require.Equal(t, Name, obj.GetName())
+				require.Equal(t, IngressName, obj.GetName())
 				tr := subObj.(*authenticationv1.TokenRequest)
 				e.requests++
 				tr.Status.Token = "token-" + string(rune('0'+e.requests))
@@ -83,6 +83,8 @@ func newEnv(t *testing.T) *env {
 		Type:       corev1.SecretTypeOpaque,
 	}).Build()
 	e.id = &Identity{
+		Name:            IngressName,
+		ExtraRules:      IngressClaimRules,
 		KCP:             e.kcp,
 		KCPConfig:       &rest.Config{Host: host, TLSClientConfig: rest.TLSClientConfig{CAData: []byte("ca"), ServerName: "kcp.example"}},
 		Local:           e.local,
@@ -114,12 +116,12 @@ func TestReconcileCreatesIdentity(t *testing.T) {
 	assert.Equal(t, 1, e.requests)
 
 	role := &rbacv1.ClusterRole{}
-	require.NoError(t, e.kcp.Get(ctx, ctrlruntimeclient.ObjectKey{Name: Name}, role))
+	require.NoError(t, e.kcp.Get(ctx, ctrlruntimeclient.ObjectKey{Name: IngressName}, role))
 	assert.Equal(t, e.id.Rules(), role.Rules)
 	binding := &rbacv1.ClusterRoleBinding{}
-	require.NoError(t, e.kcp.Get(ctx, ctrlruntimeclient.ObjectKey{Name: Name}, binding))
-	assert.Equal(t, rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: Name}, binding.RoleRef)
-	assert.Equal(t, []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: Namespace, Name: Name}}, binding.Subjects)
+	require.NoError(t, e.kcp.Get(ctx, ctrlruntimeclient.ObjectKey{Name: IngressName}, binding))
+	assert.Equal(t, rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: IngressName}, binding.RoleRef)
+	assert.Equal(t, []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: Namespace, Name: IngressName}}, binding.Subjects)
 
 	s := e.secret(t)
 	assert.Equal(t, "token-1", string(s.Data[TokenKey]))
@@ -259,13 +261,13 @@ func TestReconcileKeepsRulesCurrent(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	require.NoError(t, e.kcp.Create(ctx, &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{Name: Name},
+		ObjectMeta: metav1.ObjectMeta{Name: IngressName},
 		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"*"}}},
 	}))
 	_, err := e.id.Reconcile(ctx)
 	require.NoError(t, err)
 	role := &rbacv1.ClusterRole{}
-	require.NoError(t, e.kcp.Get(ctx, ctrlruntimeclient.ObjectKey{Name: Name}, role))
+	require.NoError(t, e.kcp.Get(ctx, ctrlruntimeclient.ObjectKey{Name: IngressName}, role))
 	assert.Equal(t, e.id.Rules(), role.Rules)
 }
 

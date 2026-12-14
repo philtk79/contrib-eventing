@@ -7,23 +7,26 @@ package subscription
 
 import (
 	"fmt"
-	"net/url"
-	"strings"
 
 	"github.com/platform-mesh/contrib-eventing/api/v1alpha1"
+	"github.com/platform-mesh/contrib-eventing/internal/allowlist"
 )
 
 // checkSinks returns an error if the sink or the dead letter sink of the
-// Subscription is not on the allowlist. Events carry user ids, so the platform
-// operator decides where they may go.
-func checkSinks(sub *v1alpha1.Subscription, allowed []string) error {
+// Subscription is not on the allowlist for the orgs it gets. A Subscription
+// without filter.orgs gets every org, so only platform-wide hosts allow it.
+// The delivery guard checks each event again.
+func checkSinks(sub *v1alpha1.Subscription, allowed allowlist.List) error {
 	for _, uri := range sinkURIs(sub) {
-		u, err := url.Parse(uri)
+		ok, err := allowed.AllowedURL(uri, sub.Spec.Filter.Orgs)
 		if err != nil {
-			return fmt.Errorf("sink %q is not a URL", uri)
+			return err
 		}
-		if !hostAllowed(u.Hostname(), allowed) {
-			return fmt.Errorf("host %q of sink %s is not allowed by the platform operator", u.Hostname(), uri)
+		if !ok {
+			if len(sub.Spec.Filter.Orgs) == 0 {
+				return fmt.Errorf("sink %s is not allowed by the platform operator for every org; set filter.orgs, or ask for the host to be allowed", uri)
+			}
+			return fmt.Errorf("sink %s is not allowed by the platform operator for the orgs %v", uri, sub.Spec.Filter.Orgs)
 		}
 	}
 	return nil
@@ -34,18 +37,8 @@ func checkSinks(sub *v1alpha1.Subscription, allowed []string) error {
 // travel in plain text unless the platform operator allowed it.
 func checkSchemes(sub *v1alpha1.Subscription, allowPlainHTTP bool) error {
 	for _, uri := range sinkURIs(sub) {
-		u, err := url.Parse(uri)
-		if err != nil {
-			return fmt.Errorf("sink %q is not a URL", uri)
-		}
-		switch strings.ToLower(u.Scheme) {
-		case "https":
-		case "http":
-			if !allowPlainHTTP {
-				return fmt.Errorf("sink %s is plain http; the platform operator allows https only", uri)
-			}
-		default:
-			return fmt.Errorf("sink %s is neither http nor https", uri)
+		if err := allowlist.SchemeAllowed(uri, allowPlainHTTP); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -57,24 +50,4 @@ func sinkURIs(sub *v1alpha1.Subscription) []string {
 		uris = append(uris, d.DeadLetterSink.URI)
 	}
 	return uris
-}
-
-// hostAllowed matches a host against entries that are either a host name or
-// *.suffix for every host below suffix. No entries allow nothing.
-func hostAllowed(host string, allowed []string) bool {
-	host = strings.ToLower(host)
-	if host == "" {
-		return false
-	}
-	for _, a := range allowed {
-		a = strings.ToLower(a)
-		if suffix, ok := strings.CutPrefix(a, "*."); ok {
-			if strings.HasSuffix(host, "."+suffix) {
-				return true
-			}
-		} else if host == a {
-			return true
-		}
-	}
-	return false
 }

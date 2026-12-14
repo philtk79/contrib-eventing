@@ -3,20 +3,20 @@ Copyright The Platform Mesh Authors.
 SPDX-License-Identifier: Apache-2.0
 */
 
-// Package ingressidentity gives the ingress its own kcp identity. The ingress
-// only reads EventPublishers through the providers export, and it is the one
-// component reachable from outside the cluster, so it must not hold the admin
-// kubeconfig of eventing's workspace. The subscription controller, which does,
-// keeps a ServiceAccount in that workspace that may only read the export, and
-// writes a short-lived token for it into a Secret the ingress mounts. The
-// chart creates that Secret empty, so the controller needs no right to create
-// Secrets, and helm removes it on uninstall.
+// Package kcpidentity gives the ingress and the delivery guard each their own
+// kcp identity. They only read through one export each, and the ingress is the
+// one component reachable from outside the cluster, so neither may hold the
+// admin kubeconfig of eventing's workspace. The subscription controller, which
+// does, keeps a ServiceAccount per component in that workspace that may only
+// read the export, and writes a short-lived token for it into a Secret the
+// component mounts. The chart creates those Secrets empty, so the controller
+// needs no right to create Secrets, and helm removes them on uninstall.
 //
 // The Secret has the layout of the platform-mesh-operator's connection
 // Secrets: kubeconfig, whose user reads the token from the file next to it,
 // and token. client-go re-reads the file, so a renewed token takes effect
 // without a restart.
-package ingressidentity
+package kcpidentity
 
 import (
 	"context"
@@ -40,9 +40,11 @@ import (
 )
 
 const (
-	// Name is the ServiceAccount, ClusterRole and ClusterRoleBinding in
+	// IngressName and GuardName are the ServiceAccount, ClusterRole and
+	// ClusterRoleBinding of the ingress and of the delivery guard in
 	// eventing's workspace.
-	Name = "contrib-eventing-ingress"
+	IngressName = "contrib-eventing-ingress"
+	GuardName   = "contrib-eventing-guard"
 	// Namespace holds the ServiceAccount in eventing's workspace.
 	Namespace = "default"
 
@@ -60,19 +62,25 @@ const (
 	ServiceAccountAnnotation = "eventing.platform-mesh.io/service-account-uid"
 )
 
-// Identity keeps the ingress' ServiceAccount, its rights and its token.
+// Identity keeps a component's ServiceAccount, its rights and its token.
 type Identity struct {
+	// Name is the ServiceAccount, ClusterRole and ClusterRoleBinding.
+	Name string
 	// KCP is admin in eventing's workspace, KCPConfig its config. The
 	// kubeconfig the ingress gets points at the same workspace.
 	KCP       ctrlruntimeclient.Client
 	KCPConfig *rest.Config
 	// Local writes the Secret in the runtime cluster.
 	Local ctrlruntimeclient.Client
-	// SecretNamespace and SecretName are the Secret the ingress mounts. It
+	// SecretNamespace and SecretName are the Secret the component mounts. It
 	// must exist; the controller only fills it in.
 	SecretNamespace, SecretName string
-	// Export is the providers export, EndpointSlice its APIExportEndpointSlice.
+	// Export is the export the component reads through, EndpointSlice its
+	// APIExportEndpointSlice.
 	Export, EndpointSlice string
+	// ExtraRules are rights in eventing's workspace on top of reading the
+	// export.
+	ExtraRules []rbacv1.PolicyRule
 	// Lifetime is how long a token is asked to be valid. It is renewed half
 	// way through the life kcp gave it.
 	Lifetime time.Duration
@@ -81,11 +89,11 @@ type Identity struct {
 	Now func() time.Time
 }
 
-// Rules are all the ingress may do in eventing's workspace: find the virtual
-// workspace of the providers export, read through it, and read who owns which
-// event type. Nothing else, not even read anything else in the workspace.
+// Rules are all the component may do in eventing's workspace: find the
+// virtual workspace of the export, read through it, and ExtraRules. Nothing
+// else, not even read anything else in the workspace.
 func (i *Identity) Rules() []rbacv1.PolicyRule {
-	return []rbacv1.PolicyRule{
+	return append([]rbacv1.PolicyRule{
 		{
 			APIGroups:     []string{"apis.kcp.io"},
 			Resources:     []string{"apiexportendpointslices"},
@@ -105,13 +113,15 @@ func (i *Identity) Rules() []rbacv1.PolicyRule {
 			ResourceNames: []string{i.Export},
 			Verbs:         []string{"get", "list", "watch"},
 		},
-		{
-			APIGroups: []string{"eventing.platform-mesh.io"},
-			Resources: []string{"eventtypeclaims"},
-			Verbs:     []string{"get", "list", "watch"},
-		},
-	}
+	}, i.ExtraRules...)
 }
+
+// IngressClaimRules let the ingress read who owns which event type.
+var IngressClaimRules = []rbacv1.PolicyRule{{
+	APIGroups: []string{"eventing.platform-mesh.io"},
+	Resources: []string{"eventtypeclaims"},
+	Verbs:     []string{"get", "list", "watch"},
+}}
 
 // minWait is the least time between two reconciles, so a token that is due
 // at once, whatever the reason, can't make Run ask kcp for tokens in a loop.
@@ -128,7 +138,7 @@ func (i *Identity) Run(ctx context.Context, interval time.Duration) error { // c
 	for {
 		next, err := i.Reconcile(ctx)
 		if err != nil {
-			i.Log.Error().Err(err).Msg("unable to keep the ingress' kcp identity")
+			i.Log.Error().Err(err).Str("identity", i.Name).Msg("unable to keep a kcp identity")
 			next = minWait
 		}
 		next = wait(next, interval)
@@ -178,7 +188,7 @@ func (i *Identity) Reconcile(ctx context.Context) (time.Duration, error) {
 	if err := i.Local.Update(ctx, secret); err != nil {
 		return 0, fmt.Errorf("write Secret %s/%s: %w", i.SecretNamespace, i.SecretName, err)
 	}
-	i.Log.Info().Str("secret", i.SecretNamespace+"/"+i.SecretName).Time("expires", expires).Msg("renewed the ingress' kcp token")
+	i.Log.Info().Str("secret", i.SecretNamespace+"/"+i.SecretName).Time("expires", expires).Msg("renewed the kcp token")
 	// issued is taken before the request, so the life always looks a little
 	// shorter; only a real cut is worth a warning.
 	if lifetime := expires.Sub(issued); lifetime < i.Lifetime-time.Minute {
@@ -227,28 +237,28 @@ func (i *Identity) ensureRBAC(ctx context.Context) (*corev1.ServiceAccount, erro
 	if err := i.KCP.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
 		return nil, fmt.Errorf("create namespace %s: %w", Namespace, err)
 	}
-	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: Name}}
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: i.Name}}
 	if err := i.KCP.Create(ctx, sa); err != nil && !apierrors.IsAlreadyExists(err) {
-		return nil, fmt.Errorf("create ServiceAccount %s: %w", Name, err)
+		return nil, fmt.Errorf("create ServiceAccount %s: %w", i.Name, err)
 	}
 	if err := i.KCP.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(sa), sa); err != nil {
-		return nil, fmt.Errorf("get ServiceAccount %s: %w", Name, err)
+		return nil, fmt.Errorf("get ServiceAccount %s: %w", i.Name, err)
 	}
 
-	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: Name}}
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: i.Name}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, i.KCP, role, func() error {
 		role.Rules = i.Rules()
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("write ClusterRole %s: %w", Name, err)
+		return nil, fmt.Errorf("write ClusterRole %s: %w", i.Name, err)
 	}
-	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: Name}}
+	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: i.Name}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, i.KCP, binding, func() error {
-		binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: Name}
-		binding.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: Namespace, Name: Name}}
+		binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: i.Name}
+		binding.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: Namespace, Name: i.Name}}
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("write ClusterRoleBinding %s: %w", Name, err)
+		return nil, fmt.Errorf("write ClusterRoleBinding %s: %w", i.Name, err)
 	}
 	return sa, nil
 }
@@ -258,10 +268,10 @@ func (i *Identity) requestToken(ctx context.Context, sa *corev1.ServiceAccount) 
 		Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: ptr.To(int64(i.Lifetime / time.Second))},
 	}
 	if err := i.KCP.SubResource("token").Create(ctx, sa, tr); err != nil {
-		return "", time.Time{}, fmt.Errorf("request a token for ServiceAccount %s: %w", Name, err)
+		return "", time.Time{}, fmt.Errorf("request a token for ServiceAccount %s: %w", i.Name, err)
 	}
 	if tr.Status.Token == "" {
-		return "", time.Time{}, fmt.Errorf("kcp returned no token for ServiceAccount %s", Name)
+		return "", time.Time{}, fmt.Errorf("kcp returned no token for ServiceAccount %s", i.Name)
 	}
 	return tr.Status.Token, tr.Status.ExpirationTimestamp.Time, nil
 }
@@ -284,8 +294,8 @@ func (i *Identity) kubeconfig() ([]byte, error) {
 			InsecureSkipTLSVerify:    i.KCPConfig.Insecure,
 		}},
 		// Relative to the kubeconfig, so the Secret mounts anywhere.
-		AuthInfos:      map[string]*clientcmdapi.AuthInfo{Name: {TokenFile: TokenKey}},
-		Contexts:       map[string]*clientcmdapi.Context{"kcp": {Cluster: "kcp", AuthInfo: Name}},
+		AuthInfos:      map[string]*clientcmdapi.AuthInfo{i.Name: {TokenFile: TokenKey}},
+		Contexts:       map[string]*clientcmdapi.Context{"kcp": {Cluster: "kcp", AuthInfo: i.Name}},
 		CurrentContext: "kcp",
 	}
 	return clientcmd.Write(cfg)

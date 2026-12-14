@@ -9,6 +9,8 @@ package delivery
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 
 	"github.com/platform-mesh/contrib-eventing/api/v1alpha1"
@@ -32,4 +34,12 @@ type Status struct {
 	Ready   bool
 	Reason  string
 	Message string
+}
+
+// Name is stable for a Subscription and unique across workspaces. The
+// controller names its delivery after it, and the delivery guard finds the
+// Subscription by it.
+func Name(cluster, subscription string) string {
+	sum := sha256.Sum256([]byte(cluster + "/" + subscription))
+	return "sub-" + hex.EncodeToString(sum[:])[:16]
 }

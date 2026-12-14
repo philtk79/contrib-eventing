@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/platform-mesh/contrib-eventing/api/v1alpha1"
+	"github.com/platform-mesh/contrib-eventing/internal/allowlist"
 	"github.com/platform-mesh/contrib-eventing/internal/delivery"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -61,7 +62,7 @@ func subscription() *v1alpha1.Subscription {
 func TestReconcile(t *testing.T) {
 	backend := &fakeBackend{}
 	c := workspace(t, subscription())
-	r := &Reconciler{Delivery: backend, AllowedSinkHosts: []string{"*.consumer.svc.cluster.local"}}
+	r := &Reconciler{Delivery: backend, Sinks: allowlist.List{Platform: []string{"*.consumer.svc.cluster.local"}}}
 
 	_, err := r.reconcile(context.Background(), c, "c1", types.NamespacedName{Name: "s"})
 	require.NoError(t, err)
@@ -70,7 +71,7 @@ func TestReconcile(t *testing.T) {
 	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: "s"}, got))
 	assert.Equal(t, metav1.ConditionTrue, got.Status.Conditions[0].Status)
 	assert.Contains(t, got.Finalizers, finalizer)
-	assert.Equal(t, []string{deliveryName("c1", "s")}, backend.ensured)
+	assert.Equal(t, []string{delivery.Name("c1", "s")}, backend.ensured)
 }
 
 func TestDelete(t *testing.T) {
@@ -83,7 +84,7 @@ func TestDelete(t *testing.T) {
 
 	_, err := r.reconcile(context.Background(), c, "c1", types.NamespacedName{Name: "s"})
 	require.NoError(t, err)
-	assert.Equal(t, []string{deliveryName("c1", "s")}, backend.deleted)
+	assert.Equal(t, []string{delivery.Name("c1", "s")}, backend.deleted)
 }
 
 func TestSinkNotAllowed(t *testing.T) {
@@ -94,7 +95,7 @@ func TestSinkNotAllowed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			backend := &fakeBackend{}
 			c := workspace(t, subscription())
-			r := &Reconciler{Delivery: backend, AllowedSinkHosts: allowed}
+			r := &Reconciler{Delivery: backend, Sinks: allowlist.List{Platform: allowed}}
 
 			_, err := r.reconcile(context.Background(), c, "c1", types.NamespacedName{Name: "s"})
 			require.NoError(t, err)
@@ -104,8 +105,39 @@ func TestSinkNotAllowed(t *testing.T) {
 			assert.Equal(t, metav1.ConditionFalse, got.Status.Conditions[0].Status)
 			assert.Equal(t, "SinkNotAllowed", got.Status.Conditions[0].Reason)
 			assert.Empty(t, backend.ensured)
-			assert.Equal(t, []string{deliveryName("c1", "s")}, backend.deleted, "an existing Trigger must go")
+			assert.Equal(t, []string{delivery.Name("c1", "s")}, backend.deleted, "an existing Trigger must go")
 		})
+	}
+}
+
+// A host the operator allowed for some orgs only takes a Subscription only if
+// it is limited to those orgs.
+func TestSinkAllowedForOrgs(t *testing.T) {
+	sink := allowlist.List{Orgs: []allowlist.OrgHosts{{Host: "*.consumer.svc.cluster.local", Orgs: []string{"acme"}}}}
+	for _, tc := range []struct {
+		orgs []string
+		want string
+	}{
+		{nil, "SinkNotAllowed"},
+		{[]string{"globex"}, "SinkNotAllowed"},
+		{[]string{"acme", "globex"}, "SinkNotAllowed"},
+		{[]string{"acme"}, ""},
+	} {
+		sub := subscription()
+		sub.Spec.Filter.Orgs = tc.orgs
+		backend := &fakeBackend{}
+		c := workspace(t, sub)
+		r := &Reconciler{Delivery: backend, Sinks: sink}
+		_, err := r.reconcile(context.Background(), c, "c1", types.NamespacedName{Name: "s"})
+		require.NoError(t, err)
+		got := &v1alpha1.Subscription{}
+		require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: "s"}, got))
+		if tc.want == "" {
+			assert.NotEmpty(t, backend.ensured, "%v", tc.orgs)
+			continue
+		}
+		assert.Equal(t, tc.want, got.Status.Conditions[0].Reason, "%v", tc.orgs)
+		assert.Empty(t, backend.ensured, "%v", tc.orgs)
 	}
 }
 
@@ -116,7 +148,7 @@ func TestInsecureSink(t *testing.T) {
 
 	backend := &fakeBackend{}
 	c := workspace(t, plain)
-	r := &Reconciler{Delivery: backend, AllowedSinkHosts: allowed}
+	r := &Reconciler{Delivery: backend, Sinks: allowlist.List{Platform: allowed}}
 	_, err := r.reconcile(context.Background(), c, "c1", types.NamespacedName{Name: "s"})
 	require.NoError(t, err)
 	got := &v1alpha1.Subscription{}
@@ -124,14 +156,14 @@ func TestInsecureSink(t *testing.T) {
 	assert.Equal(t, metav1.ConditionFalse, got.Status.Conditions[0].Status)
 	assert.Equal(t, "InsecureSink", got.Status.Conditions[0].Reason)
 	assert.Empty(t, backend.ensured)
-	assert.Equal(t, []string{deliveryName("c1", "s")}, backend.deleted, "an existing Trigger must go")
+	assert.Equal(t, []string{delivery.Name("c1", "s")}, backend.deleted, "an existing Trigger must go")
 
 	backend = &fakeBackend{}
 	c = workspace(t, plain.DeepCopy())
-	r = &Reconciler{Delivery: backend, AllowedSinkHosts: allowed, AllowPlainHTTPSinks: true}
+	r = &Reconciler{Delivery: backend, Sinks: allowlist.List{Platform: allowed}, AllowPlainHTTPSinks: true}
 	_, err = r.reconcile(context.Background(), c, "c1", types.NamespacedName{Name: "s"})
 	require.NoError(t, err)
-	assert.Equal(t, []string{deliveryName("c1", "s")}, backend.ensured, "allowed when the operator says so")
+	assert.Equal(t, []string{delivery.Name("c1", "s")}, backend.ensured, "allowed when the operator says so")
 }
 
 func TestCheckSchemes(t *testing.T) {
@@ -152,7 +184,7 @@ func TestCheckSchemes(t *testing.T) {
 func TestInvalidDelivery(t *testing.T) {
 	backend := &fakeBackend{err: fmt.Errorf("%w: timeout abc", delivery.ErrInvalid)}
 	c := workspace(t, subscription())
-	r := &Reconciler{Delivery: backend, AllowedSinkHosts: []string{"*.svc.cluster.local"}}
+	r := &Reconciler{Delivery: backend, Sinks: allowlist.List{Platform: []string{"*.svc.cluster.local"}}}
 
 	res, err := r.reconcile(context.Background(), c, "c1", types.NamespacedName{Name: "s"})
 	require.NoError(t, err, "trying again doesn't help")
@@ -163,7 +195,7 @@ func TestInvalidDelivery(t *testing.T) {
 	assert.Equal(t, metav1.ConditionFalse, got.Status.Conditions[0].Status)
 	assert.Equal(t, "InvalidDelivery", got.Status.Conditions[0].Reason)
 	assert.Contains(t, got.Status.Conditions[0].Message, "timeout abc")
-	assert.Equal(t, []string{deliveryName("c1", "s")}, backend.deleted, "the Trigger from before must go")
+	assert.Equal(t, []string{delivery.Name("c1", "s")}, backend.deleted, "the Trigger from before must go")
 }
 
 func TestCheckSinks(t *testing.T) {
@@ -181,7 +213,7 @@ func TestCheckSinks(t *testing.T) {
 		sub("http://a.consumer.svc.cluster.local", "http://b.consumer.svc.cluster.local"),
 		sub("http://a.b.consumer.svc.cluster.local", ""),
 	} {
-		assert.NoError(t, checkSinks(ok, allowed), ok.Spec.Sink.URI)
+		assert.NoError(t, checkSinks(ok, allowlist.List{Platform: allowed}), ok.Spec.Sink.URI)
 	}
 	for _, bad := range []*v1alpha1.Subscription{
 		sub("http://example.com", ""),
@@ -201,6 +233,6 @@ func TestCheckSinks(t *testing.T) {
 		// Strict: a trailing dot names the same host but isn't on the list.
 		sub("http://event-display.demo.svc.cluster.local.", ""),
 	} {
-		assert.Error(t, checkSinks(bad, allowed), bad.Spec.Sink.URI)
+		assert.Error(t, checkSinks(bad, allowlist.List{Platform: allowed}), bad.Spec.Sink.URI)
 	}
 }

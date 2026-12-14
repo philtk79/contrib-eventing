@@ -9,12 +9,11 @@ package subscription
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"time"
 
 	"github.com/platform-mesh/contrib-eventing/api/v1alpha1"
+	"github.com/platform-mesh/contrib-eventing/internal/allowlist"
 	"github.com/platform-mesh/contrib-eventing/internal/delivery"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -33,9 +32,8 @@ const finalizer = "eventing.platform-mesh.io/delivery"
 type Reconciler struct {
 	Manager  mcmanager.Manager
 	Delivery delivery.Backend
-	// AllowedSinkHosts are the hosts sinks may point at: a host name, or
-	// *.suffix for every host below suffix.
-	AllowedSinkHosts []string
+	// Sinks are the hosts sinks may point at, for every org or for some.
+	Sinks allowlist.List
 	// AllowPlainHTTPSinks lets sinks use http instead of https.
 	AllowPlainHTTPSinks bool
 }
@@ -62,7 +60,7 @@ func (r *Reconciler) reconcile(ctx context.Context, c ctrlruntimeclient.Client, 
 	if err := c.Get(ctx, key, sub); err != nil {
 		return ctrl.Result{}, ctrlruntimeclient.IgnoreNotFound(err)
 	}
-	name := deliveryName(cluster, sub.Name)
+	name := delivery.Name(cluster, sub.Name)
 
 	if !sub.DeletionTimestamp.IsZero() {
 		if err := r.Delivery.Delete(ctx, name); err != nil {
@@ -77,7 +75,7 @@ func (r *Reconciler) reconcile(ctx context.Context, c ctrlruntimeclient.Client, 
 		}
 	}
 
-	if err := checkSinks(sub, r.AllowedSinkHosts); err != nil {
+	if err := checkSinks(sub, r.Sinks); err != nil {
 		// Stop delivery that was set up before the sink changed.
 		if err := r.Delivery.Delete(ctx, name); err != nil {
 			return ctrl.Result{}, err
@@ -127,10 +125,4 @@ func setStatus(ctx context.Context, c ctrlruntimeclient.Client, sub *v1alpha1.Su
 		return ctrl.Result{}, ctrlruntimeclient.IgnoreNotFound(err)
 	}
 	return ctrl.Result{RequeueAfter: requeue}, nil
-}
-
-// deliveryName is stable for a Subscription and unique across workspaces.
-func deliveryName(cluster, name string) string {
-	sum := sha256.Sum256([]byte(cluster + "/" + name))
-	return "sub-" + hex.EncodeToString(sum[:])[:16]
 }
