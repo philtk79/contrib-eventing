@@ -13,6 +13,7 @@ SPDX-License-Identifier: Apache-2.0
 package signing
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -20,7 +21,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 
@@ -133,4 +137,92 @@ func (k Keys) Verify(sig string, l Labels) error {
 		return ErrBadSignature
 	}
 	return nil
+}
+
+// Verifier checks signatures. Keys and KeyRing are both one.
+type Verifier interface {
+	Verify(sig string, l Labels) error
+}
+
+// KeyRing holds the keys of a directory and reads them again when the
+// directory changes, so a component that only checks signatures picks up a
+// new key without a restart. A mounted Secret changes in place a minute or so
+// after the Secret does.
+type KeyRing struct {
+	dir  string
+	keys atomic.Pointer[Keys]
+}
+
+// NewKeyRing loads the keys of dir.
+func NewKeyRing(dir string) (*KeyRing, error) {
+	k, err := LoadKeys(dir)
+	if err != nil {
+		return nil, err
+	}
+	r := &KeyRing{dir: dir}
+	r.keys.Store(&k)
+	return r, nil
+}
+
+// Keys returns the keys loaded last.
+func (r *KeyRing) Keys() Keys { return *r.keys.Load() }
+
+// Verify checks a signature with the keys loaded last.
+func (r *KeyRing) Verify(sig string, l Labels) error { return r.Keys().Verify(sig, l) }
+
+// Reload reads the directory again. If it can't, or finds no valid keys, it
+// keeps the keys it has: a half-written Secret must not lock everything out.
+func (r *KeyRing) Reload() (changed bool, err error) {
+	k, err := LoadKeys(r.dir)
+	if err != nil {
+		return false, err
+	}
+	if k.equal(r.Keys()) {
+		return false, nil
+	}
+	r.keys.Store(&k)
+	return true, nil
+}
+
+// Watch reloads every interval until ctx is done, and tells onChange the new
+// keys and onError what went wrong.
+func (r *KeyRing) Watch(ctx context.Context, every time.Duration, onChange func(Keys), onError func(error)) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		changed, err := r.Reload()
+		switch {
+		case err != nil:
+			onError(err)
+		case changed:
+			onChange(r.Keys())
+		}
+	}
+}
+
+// IDs returns the key ids, sorted.
+func (k Keys) IDs() []string {
+	ids := make([]string, 0, len(k))
+	for id := range k {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func (k Keys) equal(o Keys) bool {
+	if len(k) != len(o) {
+		return false
+	}
+	for id, key := range k {
+		if !hmac.Equal(key, o[id]) {
+			return false
+		}
+	}
+	return true
 }

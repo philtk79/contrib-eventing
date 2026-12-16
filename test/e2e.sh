@@ -450,7 +450,8 @@ admin delete subscription e2e-not-allowed --timeout=60s >/dev/null
 
 log "The broker's channel retries, times out and redelivers as documented"
 # probe answers by path: /status/<code>, /delay/<seconds>, anything else 200.
-# It logs "got <path> <event id> <knativeerrordest or ->" for every request.
+# It logs "got <path> <event id> <knativeerrordest or -> <knativeerrordata or ->"
+# for every request, and answers a status with the body "probe says <status>".
 probe=http://probe.eventing-demo-sink.svc.cluster.local
 kind_kubectl apply -f - >/dev/null <<'YAML'
 apiVersion: v1
@@ -466,15 +467,17 @@ data:
         def do_POST(self):
             self.rfile.read(int(self.headers.get("content-length", 0)))
             with lock:
-                sys.stdout.write(f"got {self.path} {self.headers.get('ce-id')} {self.headers.get('ce-knativeerrordest', '-')}\n")
+                sys.stdout.write(f"got {self.path} {self.headers.get('ce-id')} {self.headers.get('ce-knativeerrordest', '-')} {self.headers.get('ce-knativeerrordata', '-')}\n")
                 sys.stdout.flush()
             kind, _, arg = self.path.strip("/").partition("/")
             if kind == "delay":
                 time.sleep(float(arg))
+            body = f"probe says {arg}".encode() if kind == "status" else b""
             try:
                 self.send_response(int(arg) if kind == "status" else 200)
-                self.send_header("content-length", "0")
+                self.send_header("content-length", str(len(body)))
                 self.end_headers()
+                self.wfile.write(body)
             except OSError:
                 pass
     ThreadingHTTPServer(("", 8080), H).serve_forever()
@@ -503,6 +506,8 @@ probe_logs() { kind_kubectl -n eventing-demo-sink logs probe; }
 tries() { probe_logs | grep -c "^got $1 $2 " || true; }
 # dest <path> <event id>: knativeerrordest of the event the probe got there.
 dest() { probe_logs | grep "^got $1 $2 " | tail -1 | cut -d' ' -f4; }
+# errdata <path> <event id>: knativeerrordata of the event the probe got there, decoded.
+errdata() { probe_logs | grep "^got $1 $2 " | tail -1 | cut -d' ' -f5 | base64 -d 2>/dev/null || true; }
 # within <seconds> <command...>: like wait_for, but reports instead of exiting.
 within() {
   local timeout=$1 start=$SECONDS
@@ -540,6 +545,9 @@ start=$SECONDS
 within 30 at_least 1 tries /dls/500 "$id" && [[ $(tries /status/500 "$id") == 3 && $(dest /dls/500 "$id") == "$probe/status/500" ]] &&
   pass "500: first try and 2 retries, then the dead letter sink" ||
   fail "500: $(tries /status/500 "$id") tries, $(tries /dls/500 "$id") dead letters from $(dest /dls/500 "$id")"
+[[ $(errdata /dls/500 "$id") == "probe says 500" ]] &&
+  pass "500: the dead letter carries the sink's answer" ||
+  fail "500: knativeerrordata is '$(errdata /dls/500 "$id")'"
 within 30 at_least 1 tries /dls/slow "$id" || true
 slow=$((SECONDS - start))
 # A timed-out request has no answer, so its dead letter has no knativeerror* attributes.

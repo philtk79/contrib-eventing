@@ -9,10 +9,9 @@ info:
     headers, the event data is the JSON body. See docs/contract.md for the
     meaning of the fields.
 
-    Answer with a 2xx status and an empty body, quickly. A non-empty body that
-    is not a CloudEvent counts as a failed delivery. A body that is a
-    CloudEvent is taken as a reply. Replies are blocked; with a dead letter
-    sink the event you replied to also goes there.
+    Answer with a 2xx status, quickly. The body of a 2xx is thrown away, so
+    replies never reach anyone. When you fail, say why in the body: its first
+    KiB goes to the dead letter sink in `knativeerrordata`.
 
     Delivery is at least once and unordered: drop events whose `ce-id` you have
     already seen.
@@ -360,9 +359,9 @@ components:
                 roles: [member]
   responses:
     Delivered:
-      description: Delivered. The body must be empty.
+      description: Delivered. The body is ignored.
     Retried:
-      description: Failed for now; delivered again with backoff, up to the Subscription's retry count.
+      description: Failed for now; delivered again with backoff, up to the Subscription's retry count. The first KiB of the body of the last try goes to the dead letter sink.
     Failed:
       description: Any other status is a failed delivery. It is not retried and does not go to the dead letter sink.
   schemas:

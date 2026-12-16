@@ -6,10 +6,12 @@ SPDX-License-Identifier: Apache-2.0
 package signing
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	"github.com/stretchr/testify/assert"
@@ -82,4 +84,50 @@ func TestLoadKeys(t *testing.T) {
 
 	_, err = LoadKeys(filepath.Join(dir, "missing"))
 	require.Error(t, err)
+}
+
+// A rotation reaches a running guard: the ring reads the directory again, and
+// keeps the old keys while the directory is broken.
+func TestKeyRing(t *testing.T) {
+	dir := t.TempDir()
+	_, err := NewKeyRing(dir)
+	require.Error(t, err, "no keys")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "k1"), k1, 0o600))
+	ring, err := NewKeyRing(dir)
+	require.NoError(t, err)
+
+	s, err := NewSigner(Keys{"k2": k2}, "k2")
+	require.NoError(t, err)
+	e := event()
+	s.Sign(e)
+	sig, _ := e.Extensions()[Extension].(string)
+	require.ErrorIs(t, ring.Verify(sig, LabelsOf(e)), ErrUnknownKey)
+
+	changed, err := ring.Reload()
+	require.NoError(t, err)
+	assert.False(t, changed, "nothing new")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "k2"), k2, 0o600))
+	changes := make(chan Keys, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() {
+		ring.Watch(ctx, time.Millisecond, func(k Keys) { changes <- k }, func(err error) { t.Error(err) })
+		close(stopped)
+	}()
+	select {
+	case k := <-changes:
+		assert.Equal(t, []string{"k1", "k2"}, k.IDs())
+	case <-time.After(5 * time.Second):
+		t.Fatal("the new key wasn't read")
+	}
+	cancel()
+	<-stopped
+	require.NoError(t, ring.Verify(sig, LabelsOf(e)))
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "k3"), []byte("short"), 0o600))
+	_, err = ring.Reload()
+	require.Error(t, err)
+	assert.Equal(t, []string{"k1", "k2"}, ring.Keys().IDs(), "the old keys stay")
 }

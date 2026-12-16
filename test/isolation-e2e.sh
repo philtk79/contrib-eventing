@@ -235,8 +235,17 @@ drop_case "signed for $ORG_A, pmorg changed to $ORG_B" bad_signature "$to_b" "$i
   "$(sig k1 "$key" "$id" "$TYPE" "$SOURCE" "$ORG_A")" iso-b
 id=iso-unsigned-$RANDOM
 drop_case "no signature" bad_signature "$to_b" "$id" "$ORG_B" "" iso-b
+# A key the guard doesn't have is retried, not dropped: during a rotation the
+# ingress may sign with the new key before the guard has read it.
 id=iso-unknown-$RANDOM
-drop_case "unknown key" bad_signature "$to_b" "$id" "$ORG_B" "$(sig k9 "$key" "$id" "$TYPE" "$SOURCE" "$ORG_B")" iso-b
+before=$(drops bad_signature)
+code=$(post_guard "$to_b" "$id" "$ORG_B" "$(sig k9 "$key" "$id" "$TYPE" "$SOURCE" "$ORG_B")")
+sleep 3
+if [[ $code == 503 ]] && (($(drops bad_signature) == before)) && ! has iso-b "$id"; then
+  pass "unknown key: 503, so Knative retries"
+else
+  fail "unknown key: $code, bad_signature drops $before -> $(drops bad_signature), at iso-b: $(has iso-b "$id" && echo yes || echo no)"
+fi
 id=iso-other-key-$RANDOM
 drop_case "a key the platform doesn't have" bad_signature "$to_b" "$id" "$ORG_B" \
   "$(sig k1 "not-the-key-not-the-key-not-the-key" "$id" "$TYPE" "$SOURCE" "$ORG_B")" iso-b

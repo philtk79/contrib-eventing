@@ -7,7 +7,10 @@ package guard
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/platform-mesh/contrib-eventing/api/v1alpha1"
 	"github.com/platform-mesh/contrib-eventing/internal/delivery"
@@ -17,8 +20,11 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/kcp-dev/multicluster-provider/apiexport"
+	mcpcache "github.com/kcp-dev/multicluster-provider/pkg/cache"
+	"github.com/kcp-dev/multicluster-provider/pkg/provider"
 	kcpapisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 )
 
@@ -73,53 +79,191 @@ type Rules struct {
 	// export's APIExportEndpointSlice.
 	Config        *rest.Config
 	EndpointSlice string
-	Log           *logger.Logger
+	// Every is how often the endpoint slice is read again for shards that
+	// came or went. Zero is 10 seconds.
+	Every time.Duration
+	Log   *logger.Logger
 
-	mu     sync.RWMutex
-	rules  map[string]Rule
+	mu sync.RWMutex
+	// rules by delivery name, each with the shard it came from.
+	rules map[string]shardRule
+	// shards by the URL of their virtual workspace.
+	shards map[string]*shard
+	// sliceRead is set once the endpoint slice was read: before that the
+	// guard doesn't know which shards there are.
+	sliceRead bool
+}
+
+type shardRule struct {
+	Rule
+	shard string
+}
+
+type shard struct {
+	cancel context.CancelFunc
 	synced func() bool
 }
 
-// Start watches the Subscriptions in every workspace that bound the eventing
-// export, until ctx is done.
+// Start watches the Subscriptions on every shard the eventing export's
+// endpoint slice names, until ctx is done or a shard's watch stops. It returns
+// that error, and the guard exits. A shard whose watch can't be set up is
+// tried again at the next interval and keeps the guard unready meanwhile: a
+// guard that watches only some shards must not pass for ready.
+//
+// It doesn't use the apiexport provider: its aggregate informer counts as
+// synced while no shard is watched yet, and the guard would be ready with no
+// rules at all.
 func (r *Rules) Start(ctx context.Context) error { // coverage-ignore
 	scheme := runtime.NewScheme()
 	utilruntime.Must(kcpapisv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
-	providerLog := r.Log.ComponentLogger("kcp-provider").Logr().V(1)
-	provider, err := apiexport.New(r.Config, r.EndpointSlice, apiexport.Options{Scheme: scheme, Log: &providerLog})
+	c, err := ctrlruntimeclient.New(r.Config, ctrlruntimeclient.Options{Scheme: scheme})
 	if err != nil {
 		return err
 	}
-	inf, err := provider.GetAggregateInformer(&v1alpha1.Subscription{})
+	every := r.Every
+	if every <= 0 {
+		every = 10 * time.Second
+	}
+	failed := make(chan error, 1)
+	defer r.stopShards()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		if err := r.syncShards(ctx, c, scheme, failed); err != nil {
+			// Tried again at the next interval; the shards that are
+			// watched stay watched.
+			r.Log.Info().Err(err).Str("endpointSlice", r.EndpointSlice).Msg("not watching every shard yet")
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-failed:
+			return err
+		case <-t.C:
+		}
+	}
+}
+
+// syncShards starts a watch for every shard in the endpoint slice and stops
+// the watches of shards that are gone.
+func (r *Rules) syncShards(ctx context.Context, c ctrlruntimeclient.Client, scheme *runtime.Scheme, failed chan<- error) error { // coverage-ignore
+	slice := &kcpapisv1alpha1.APIExportEndpointSlice{}
+	if err := c.Get(ctx, ctrlruntimeclient.ObjectKey{Name: r.EndpointSlice}, slice); err != nil {
+		return err
+	}
+	urls, err := provider.DefaultExtractURLsFromEndpointSlice(slice)
 	if err != nil {
 		return err
 	}
-	reg, err := inf.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
-		AddFunc:    r.set,
-		UpdateFunc: func(_, o any) { r.set(o) },
-		DeleteFunc: r.delete,
-	})
-	if err != nil {
-		return err
+	for _, url := range urls {
+		r.mu.RLock()
+		_, ok := r.shards[url]
+		r.mu.RUnlock()
+		if ok {
+			continue
+		}
+		s, err := r.watchShard(ctx, url, scheme, failed)
+		if err != nil {
+			// A shard the guard doesn't watch keeps it from being ready
+			// until the next try.
+			r.mu.Lock()
+			r.sliceRead = false
+			r.mu.Unlock()
+			return fmt.Errorf("shard %s: %w", url, err)
+		}
+		r.mu.Lock()
+		if r.shards == nil {
+			r.shards = map[string]*shard{}
+		}
+		r.shards[url] = s
+		r.mu.Unlock()
+		r.Log.Info().Str("url", url).Msg("watching Subscriptions on a shard")
 	}
 	r.mu.Lock()
-	r.synced = reg.HasSynced
-	r.mu.Unlock()
-	go func() {
-		if err := provider.Start(ctx, nil); err != nil {
-			r.Log.Error().Err(err).Msg("Subscription watch stopped")
+	defer r.mu.Unlock()
+	for url, s := range r.shards {
+		if !slices.Contains(urls, url) {
+			s.cancel()
+			delete(r.shards, url)
+			r.dropShard(url)
+			r.Log.Info().Str("url", url).Msg("shard gone")
 		}
-	}()
+	}
+	r.sliceRead = true
 	return nil
 }
 
-// HasSynced reports whether the Subscriptions that exist are loaded.
+// watchShard starts a watch of the Subscriptions on the shard behind url.
+func (r *Rules) watchShard(ctx context.Context, url string, scheme *runtime.Scheme, failed chan<- error) (*shard, error) { // coverage-ignore
+	cfg := rest.CopyConfig(r.Config)
+	cfg.Host = url
+	wc, err := mcpcache.NewWildcardCache(cfg, cache.Options{Scheme: scheme})
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	inf, err := wc.GetInformer(ctx, &v1alpha1.Subscription{}, cache.BlockUntilSynced(false))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	reg, err := inf.AddEventHandler(r.handler(url))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	go func() {
+		if err := wc.Start(ctx); err != nil && ctx.Err() == nil {
+			select {
+			case failed <- fmt.Errorf("shard %s: %w", url, err):
+			default:
+			}
+		}
+	}()
+	return &shard{cancel: cancel, synced: reg.HasSynced}, nil
+}
+
+func (r *Rules) handler(url string) toolscache.ResourceEventHandler {
+	return toolscache.ResourceEventHandlerFuncs{
+		AddFunc:    func(o any) { r.set(url, o) },
+		UpdateFunc: func(_, o any) { r.set(url, o) },
+		DeleteFunc: r.delete,
+	}
+}
+
+func (r *Rules) stopShards() { // coverage-ignore
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, s := range r.shards {
+		s.cancel()
+	}
+	r.shards = nil
+}
+
+// dropShard forgets the rules that came from a shard. r.mu is held.
+func (r *Rules) dropShard(url string) {
+	for name, rule := range r.rules {
+		if rule.shard == url {
+			delete(r.rules, name)
+		}
+	}
+}
+
+// HasSynced reports whether the endpoint slice was read and the Subscriptions
+// of every shard in it are loaded.
 func (r *Rules) HasSynced() bool {
 	r.mu.RLock()
-	synced := r.synced
-	r.mu.RUnlock()
-	return synced != nil && synced()
+	defer r.mu.RUnlock()
+	if !r.sliceRead {
+		return false
+	}
+	for _, s := range r.shards {
+		if !s.synced() {
+			return false
+		}
+	}
+	return true
 }
 
 // Get returns the rule of the delivery name.
@@ -127,10 +271,10 @@ func (r *Rules) Get(name string) (Rule, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	rule, ok := r.rules[name]
-	return rule, ok
+	return rule.Rule, ok
 }
 
-func (r *Rules) set(obj any) {
+func (r *Rules) set(shard string, obj any) {
 	sub, ok := obj.(*v1alpha1.Subscription)
 	if !ok {
 		return
@@ -148,9 +292,9 @@ func (r *Rules) set(obj any) {
 		return
 	}
 	if r.rules == nil {
-		r.rules = map[string]Rule{}
+		r.rules = map[string]shardRule{}
 	}
-	r.rules[name] = RuleOf(sub)
+	r.rules[name] = shardRule{Rule: RuleOf(sub), shard: shard}
 }
 
 func (r *Rules) delete(obj any) {

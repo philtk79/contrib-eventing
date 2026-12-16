@@ -13,15 +13,19 @@ SPDX-License-Identifier: Apache-2.0
 // It checks, for each event: the ingress' signature over the labels, the org,
 // the type and the source against the Subscription, and the sink against the
 // allowlist for the event's org. What fails is dropped: answered with 202, so
-// Knative doesn't retry it, counted and logged. What passes goes to the sink
-// without the signature, and the sink's status goes back to Knative, so
-// retries and the dead letter sink work as without the guard.
+// Knative doesn't retry it, counted and logged. A signature with a key the
+// guard doesn't have yet gets 503 instead: during a key rotation the ingress
+// may sign with the new key before the guard has read it. What passes goes to
+// the sink without the signature. The sink's status goes back to Knative, and
+// for a failure the start of its body too, so retries and the dead letter sink
+// work as without the guard.
 package guard
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -41,14 +45,19 @@ import (
 
 // Reasons an event is dropped, the label of the drop counter.
 const (
-	DropMalformed      = "malformed"
-	DropSignature      = "bad_signature"
-	DropOrg            = "org_not_allowed"
-	DropType           = "type_not_allowed"
-	DropSource         = "source_not_allowed"
-	DropSink           = "sink_not_allowed"
-	DropNoDeadLetter   = "no_dead_letter_sink"
-	maxBody            = 1 << 20
+	DropMalformed    = "malformed"
+	DropSignature    = "bad_signature"
+	DropOrg          = "org_not_allowed"
+	DropType         = "type_not_allowed"
+	DropSource       = "source_not_allowed"
+	DropSink         = "sink_not_allowed"
+	DropNoDeadLetter = "no_dead_letter_sink"
+	// unknownKey is no drop: Knative retries until the guard has the key.
+	unknownKey = "unknown_key"
+	maxBody    = 1 << 20
+	// maxErrorBody is how much of a failed sink's answer goes back to
+	// Knative, which puts it in the dead letter's knativeerrordata.
+	maxErrorBody       = 1 << 10
 	signatureHeader    = "Ce-" + signing.Extension
 	structuredMIMEType = "application/cloudevents+json"
 	errorDestExtension = "knativeerrordest"
@@ -68,10 +77,14 @@ var (
 		Name: "eventing_guard_sink_errors_total",
 		Help: "Events a sink didn't accept or couldn't be reached for. Knative retries them.",
 	})
+	unknownKeys = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "eventing_guard_unknown_key_total",
+		Help: "Events signed with a key the guard doesn't have, answered with 503 so Knative retries. Expected only for a minute or two during a key rotation.",
+	})
 )
 
 func init() {
-	ctrlmetrics.Registry.MustRegister(forwarded, dropped, sinkErrors)
+	ctrlmetrics.Registry.MustRegister(forwarded, dropped, sinkErrors, unknownKeys)
 }
 
 // NewClient is the client the guard sends with. It doesn't follow redirects:
@@ -93,7 +106,7 @@ type RuleSource interface {
 // Handler is the guard.
 type Handler struct {
 	// Keys are the keys the ingress signs with.
-	Keys  signing.Keys
+	Keys  signing.Verifier
 	Rules RuleSource
 	// Sinks is the allowlist, checked for the org of each event.
 	Sinks          allowlist.List
@@ -148,7 +161,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if deadLetter {
 		target = rule.DeadLetterSink
 	}
-	if reason := h.check(rule, labels, sig, target); reason != "" {
+	switch reason := h.check(rule, labels, sig, target); reason {
+	case "":
+	case unknownKey:
+		unknownKeys.Inc()
+		h.Log.Info().Str("delivery", name).Str("id", labels.ID).Str("key", keyID(sig)).Msg("signed with a key the guard doesn't have yet")
+		http.Error(w, "unknown signing key", http.StatusServiceUnavailable)
+		return
+	default:
 		h.drop(w, reason, name, labels)
 		return
 	}
@@ -157,7 +177,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if deadLetter {
 		header = errorDestination(r.Header, e, rule.Sink)
 	}
-	status, err := h.send(r.Context(), target, header, body, e)
+	answer, err := h.send(r.Context(), target, header, body, e)
 	if err != nil {
 		sinkErrors.Inc()
 		h.Log.Info().Err(err).Str("delivery", name).Str("id", labels.ID).Msg("sink not reached")
@@ -165,21 +185,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	forwarded.Inc()
-	if status/100 != 2 {
-		sinkErrors.Inc()
+	if answer.status/100 == 2 {
+		// Only the status goes back. A body would be a reply event, which
+		// the platform doesn't take.
+		w.WriteHeader(answer.status)
+		return
 	}
-	// Only the status goes back. A reply body would be a reply event, which
-	// the platform doesn't take.
-	w.WriteHeader(status)
+	sinkErrors.Inc()
+	// The start of the body tells the dead letter sink what went wrong.
+	if answer.contentType != "" {
+		w.Header().Set("Content-Type", answer.contentType)
+	}
+	w.WriteHeader(answer.status)
+	_, _ = w.Write(answer.body)
 }
 
 // check returns why the event may not go to target, or empty if it may.
 func (h *Handler) check(rule Rule, l signing.Labels, sig, target string) string {
-	switch {
-	case l.Org == "":
+	if l.Org == "" {
 		return DropMalformed
-	case h.Keys.Verify(sig, l) != nil:
+	}
+	if err := h.Keys.Verify(sig, l); errors.Is(err, signing.ErrUnknownKey) {
+		return unknownKey
+	} else if err != nil {
 		return DropSignature
+	}
+	switch {
 	case rule.Orgs != nil && !rule.Orgs[l.Org]:
 		return DropOrg
 	case !rule.Types[l.Type]:
@@ -227,21 +258,35 @@ var hopByHop = map[string]bool{
 	http.CanonicalHeaderKey(signatureHeader): true,
 }
 
+// keyID is the key part of a signature, for the log.
+func keyID(sig string) string {
+	id, _, _ := strings.Cut(sig, ".")
+	return id
+}
+
+// sinkAnswer is what the guard passes back of the sink's answer.
+type sinkAnswer struct {
+	status      int
+	contentType string
+	// body is the start of the body, kept only for a failure.
+	body []byte
+}
+
 // send posts the event to target as it came, without the signature, and
-// returns the sink's status.
-func (h *Handler) send(ctx context.Context, target string, header http.Header, body []byte, e *cloudevents.Event) (int, error) {
+// returns the sink's answer.
+func (h *Handler) send(ctx context.Context, target string, header http.Header, body []byte, e *cloudevents.Event) (sinkAnswer, error) {
 	if strings.HasPrefix(header.Get("Content-Type"), structuredMIMEType) {
 		// The signature is in the body.
 		e.SetExtension(signing.Extension, nil)
 		b, err := json.Marshal(e)
 		if err != nil {
-			return 0, err
+			return sinkAnswer{}, err
 		}
 		body = b
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return sinkAnswer{}, err
 	}
 	for k, v := range header {
 		if !hopByHop[http.CanonicalHeaderKey(k)] {
@@ -250,9 +295,15 @@ func (h *Handler) send(ctx context.Context, target string, header http.Header, b
 	}
 	resp, err := h.Client.Do(req)
 	if err != nil {
-		return 0, err
+		return sinkAnswer{}, err
 	}
+	defer func() { _ = resp.Body.Close() }()
+	a := sinkAnswer{status: resp.StatusCode}
+	if a.status/100 != 2 {
+		a.contentType = resp.Header.Get("Content-Type")
+		a.body, _ = io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+	}
+	// Read the rest, so the connection can be used again.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
-	_ = resp.Body.Close()
-	return resp.StatusCode, nil
+	return a, nil
 }

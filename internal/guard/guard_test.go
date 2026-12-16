@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -202,8 +204,6 @@ func (failing) RoundTrip(*http.Request) (*http.Response, error) { return nil, io
 func TestGuardDrops(t *testing.T) {
 	forged := signed("1", "acme")
 	forged.SetExtension(contract.OrgExtension, "globex") // signed for acme
-	unknownKey := signed("1", "acme")
-	unknownKey.SetExtension(signing.Extension, "k9.abc")
 	unsigned := signed("1", "acme")
 	unsigned.SetExtension(signing.Extension, nil)
 	otherType := signed("1", "acme")
@@ -223,7 +223,7 @@ func TestGuardDrops(t *testing.T) {
 		{"another org's event, a Trigger with a wrong filter", subscription("acme"), nil, "/s/sub-1", signed("1", "globex"), DropOrg},
 		{"a label changed after signing", subscription(), nil, "/s/sub-1", forged, DropSignature},
 		{"no signature", subscription(), nil, "/s/sub-1", unsigned, DropSignature},
-		{"unknown key", subscription(), nil, "/s/sub-1", unknownKey, DropSignature},
+		{"a signature that isn't one", subscription(), nil, "/s/sub-1", withSig(signed("1", "acme"), "nodot"), DropSignature},
 		{"a type the Subscription doesn't want", subscription(), nil, "/s/sub-1", otherType, DropType},
 		{"no org", subscription(), nil, "/s/sub-1", noOrg, DropMalformed},
 		{"a sink host not allowed for the org", subscription(), []string{"sink.example"}, "/s/sub-1", signed("1", "acme"), DropSink},
@@ -260,6 +260,73 @@ func TestGuardDrops(t *testing.T) {
 	assert.Zero(t, e.sink.requests)
 }
 
+func withSig(e *cloudevents.Event, sig string) *cloudevents.Event {
+	e.SetExtension(signing.Extension, sig)
+	return e
+}
+
+// A key the guard hasn't read yet is retried, not dropped: during a rotation
+// the ingress may sign with the new key first. Once the guard has the key, the
+// event goes through.
+func TestGuardUnknownKeyIsRetried(t *testing.T) {
+	dir := t.TempDir()
+	k1 := strings.Repeat("a", signing.MinKeyLength)
+	k2 := strings.Repeat("b", signing.MinKeyLength)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "k1"), []byte(k1), 0o600))
+	ring, err := signing.NewKeyRing(dir)
+	require.NoError(t, err)
+
+	e := newEnv(t, subscription())
+	e.h.Keys = ring
+	s, err := signing.NewSigner(signing.Keys{"k2": []byte(k2)}, "k2")
+	require.NoError(t, err)
+	ev := signed("1", "acme")
+	s.Sign(ev)
+
+	before := testutil.ToFloat64(unknownKeys)
+	droppedBefore := testutil.ToFloat64(dropped.WithLabelValues(DropSignature))
+	rec := e.post(t, "/s/sub-1", ev, false)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, "so Knative retries")
+	assert.InDelta(t, before+1, testutil.ToFloat64(unknownKeys), 0)
+	assert.InDelta(t, droppedBefore, testutil.ToFloat64(dropped.WithLabelValues(DropSignature)), 0, "not a drop")
+	assert.Zero(t, e.sink.requests)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "k2"), []byte(k2), 0o600))
+	changed, err := ring.Reload()
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, http.StatusOK, e.post(t, "/s/sub-1", ev, false).Code)
+	assert.Equal(t, 1, e.sink.requests)
+}
+
+// Knative puts the body of a failed answer into the dead letter's
+// knativeerrordata, so the start of it goes back. A 2xx body doesn't.
+func TestGuardPassesTheSinkError(t *testing.T) {
+	body := `{"error":"order 42 unknown"}` + strings.Repeat(" ", 2*maxErrorBody)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	e := newEnv(t, subscription())
+	e.h.Rules.(fakeRules).rules["sub-1"] = Rule{Types: map[string]bool{"io.example.ping": true}, Sink: srv.URL}
+	rec := e.post(t, "/s/sub-1", signed("1", "acme"), false)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	assert.True(t, strings.HasPrefix(rec.Body.String(), `{"error":"order 42 unknown"}`))
+	assert.Len(t, rec.Body.String(), maxErrorBody)
+
+	reply := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "a reply")
+	}))
+	t.Cleanup(reply.Close)
+	e.h.Rules.(fakeRules).rules["sub-1"] = Rule{Types: map[string]bool{"io.example.ping": true}, Sink: reply.URL}
+	rec = e.post(t, "/s/sub-1", signed("2", "acme"), false)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Empty(t, rec.Body.String(), "no reply reaches Knative")
+}
+
 func TestGuardNotReady(t *testing.T) {
 	e := newEnv(t, subscription())
 	rec := e.post(t, "/s/unknown", signed("1", "acme"), false)
@@ -282,32 +349,49 @@ func TestGuardNotReady(t *testing.T) {
 	assert.Equal(t, http.StatusAccepted, rec.Code, "dropped as malformed")
 }
 
+// The guard is ready only once it knows the shards and has loaded every one.
+func TestRulesSynced(t *testing.T) {
+	var r Rules
+	assert.False(t, r.HasSynced(), "the endpoint slice wasn't read")
+	r.sliceRead = true
+	assert.True(t, r.HasSynced(), "no shard, no Subscription anywhere")
+	done := false
+	r.shards = map[string]*shard{"https://shard-1": {cancel: func() {}, synced: func() bool { return done }}}
+	assert.False(t, r.HasSynced(), "a shard is still loading")
+	done = true
+	assert.True(t, r.HasSynced())
+}
+
 func TestRules(t *testing.T) {
 	var r Rules
-	assert.False(t, r.HasSynced())
 	sub := subscription("acme")
 	sub.Name = "s"
 	sub.Annotations = map[string]string{clusterAnnotation: "c1"}
 	sub.Spec.Sink.URI = "https://sink.example"
-	r.set(sub)
+	r.set("shard-1", sub)
 	rule, ok := r.Get(delivery.Name("c1", "s"))
 	require.True(t, ok)
 	assert.Equal(t, map[string]bool{"acme": true}, rule.Orgs)
 	assert.Nil(t, rule.Sources)
 
-	r.set(&v1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "x"}})
+	r.set("shard-1", &v1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "x"}})
 	_, ok = r.Get(delivery.Name("", "x"))
 	assert.False(t, ok, "no workspace, no rule")
 
 	gone := sub.DeepCopy()
 	now := metav1.Now()
 	gone.DeletionTimestamp = &now
-	r.set(gone)
+	r.set("shard-1", gone)
 	_, ok = r.Get(delivery.Name("c1", "s"))
 	assert.False(t, ok, "a Subscription that is going away gets nothing")
 
-	r.set(sub)
+	r.set("shard-1", sub)
 	r.delete(toolscache.DeletedFinalStateUnknown{Obj: sub})
 	_, ok = r.Get(delivery.Name("c1", "s"))
 	assert.False(t, ok)
+
+	r.set("shard-1", sub)
+	r.dropShard("shard-1")
+	_, ok = r.Get(delivery.Name("c1", "s"))
+	assert.False(t, ok, "a shard that is gone takes its rules along")
 }

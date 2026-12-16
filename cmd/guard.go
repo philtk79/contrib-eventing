@@ -44,10 +44,17 @@ func runGuard(_ *cobra.Command, _ []string) { // coverage-ignore
 	ctx, _, shutdown := pmcontext.StartContext(log, cfg, defaultCfg.ShutdownTimeout)
 	defer shutdown()
 
-	keys, err := signing.LoadKeys(cfg.SigningKeys)
+	keys, err := signing.NewKeyRing(cfg.SigningKeys)
 	if err != nil {
 		log.Fatal().Err(err).Msg("unable to load the signing keys")
 	}
+	// Nothing restarts the guard when the Secret changes, so it reads the
+	// keys again. A key it doesn't have yet gets 503 meanwhile.
+	go keys.Watch(ctx, 15*time.Second,
+		func(k signing.Keys) { log.Info().Strs("keys", k.IDs()).Msg("signing keys changed") },
+		func(err error) {
+			log.Error().Err(err).Msg("unable to read the signing keys again, keeping the old ones")
+		})
 	orgSinks, err := allowlist.ParseOrgHosts(cfg.OrgSinkHosts)
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid --org-sink-hosts")
@@ -71,8 +78,9 @@ func runGuard(_ *cobra.Command, _ []string) { // coverage-ignore
 		}
 		kcpCfg.Host = strings.TrimSuffix(kcpCfg.Host, "/")
 		rules.Config = kcpCfg
+		// A guard that watches only some shards would pass for ready.
 		if err := rules.Start(ctx); err != nil {
-			log.Fatal().Err(err).Msg("unable to watch Subscriptions")
+			log.Fatal().Err(err).Msg("Subscription watch stopped")
 		}
 	}()
 
@@ -101,7 +109,7 @@ func runGuard(_ *cobra.Command, _ []string) { // coverage-ignore
 		<-ctx.Done()
 		_ = srv.Shutdown(context.Background())
 	}()
-	log.Info().Str("address", cfg.ListenAddress).Strs("keys", keyIDs(keys)).Msg("listening")
+	log.Info().Str("address", cfg.ListenAddress).Strs("keys", keys.Keys().IDs()).Msg("listening")
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal().Err(err).Msg("guard stopped")
 	}
@@ -122,12 +130,4 @@ func serve(ctx context.Context, addr string, h http.Handler) { // coverage-ignor
 			log.Error().Err(err).Str("address", addr).Msg("server stopped")
 		}
 	}()
-}
-
-func keyIDs(k signing.Keys) []string {
-	ids := make([]string, 0, len(k))
-	for id := range k {
-		ids = append(ids, id)
-	}
-	return ids
 }
