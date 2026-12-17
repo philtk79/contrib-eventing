@@ -68,10 +68,17 @@ httpRoute:
 
 # The ingress signs every event with this key from the <release>-signing
 # Secret, which the chart makes at install. The guard accepts every key in the
-# Secret, so a rotation adds a key, points keyID at it, and removes the old
-# one later. See docs/security.md.
+# Secret, so a rotation adds a key, waits until every guard has it, points
+# keyID at it, and removes the old one later. Never change a key in place. See
+# docs/security.md.
 signing:
   keyID: k1
+  # createSecret makes the Secret at install and reads it back on upgrades.
+  # Tools that render the chart without a cluster (helm template, Argo CD)
+  # can't read it back and would make a new key on every render: set false
+  # there, and create <release>-signing yourself with a key named keyID of at
+  # least 32 bytes.
+  createSecret: true
 
 # Events per second (rate) and at once (burst) the ingress lets through, per
 # org and per provider workspace. Over it, senders get 429 with Retry-After.

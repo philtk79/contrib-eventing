@@ -160,8 +160,10 @@ Done, except for:
 - The guard's check of `pmaccount`. The ingress signs it already, but
   account-level Subscriptions come with part C.
 - Item 3's alert. The guard counts every drop
-  (`eventing_guard_dropped_total{reason}`), but the chart ships no alert rule
-  yet.
+  (`eventing_guard_dropped_total{reason}`), events signed with a key it
+  doesn't have (`eventing_guard_unknown_key_total`) and broken key files
+  (`eventing_guard_signing_key_errors_total`), and its readiness shows a shard
+  it can't watch, but the chart ships no alert rule yet.
 
 The guard reads the Subscriptions with its own read-only kcp identity. The
 allowlist takes entries for some orgs (`orgSinkHosts`).

@@ -162,6 +162,34 @@ func TestRulesOnlyReadTheExport(t *testing.T) {
 	}
 }
 
+// The guard only gets its slice by name: it can't list the other exports'
+// endpoint slices.
+func TestRulesGetSliceOnly(t *testing.T) {
+	e := newEnv(t)
+	e.id.GetSliceOnly = true
+	slices := 0
+	for _, r := range e.id.Rules() {
+		if r.Resources[0] == "apiexportendpointslices" {
+			slices++
+			assert.Equal(t, []string{"get"}, r.Verbs)
+			assert.Equal(t, []string{e.id.EndpointSlice}, r.ResourceNames)
+		}
+	}
+	assert.Equal(t, 1, slices, "only the get by name")
+
+	// An identity made before keeps the wider role until the next
+	// reconcile, which shrinks it.
+	e.id.GetSliceOnly = false
+	_, err := e.id.Reconcile(context.Background())
+	require.NoError(t, err)
+	e.id.GetSliceOnly = true
+	_, err = e.id.Reconcile(context.Background())
+	require.NoError(t, err)
+	role := &rbacv1.ClusterRole{}
+	require.NoError(t, e.kcp.Get(context.Background(), ctrlruntimeclient.ObjectKey{Name: e.id.Name}, role))
+	assert.Equal(t, e.id.Rules(), role.Rules)
+}
+
 func TestReconcileRenewsHalfWay(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()

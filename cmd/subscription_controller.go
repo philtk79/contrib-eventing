@@ -72,6 +72,8 @@ func addIdentities(mgr mcmanager.Manager, cfg config.SubscriptionControllerConfi
 		ids = append(ids, &kcpidentity.Identity{
 			Name:       kcpidentity.GuardName,
 			SecretName: cfg.GuardKCPSecret, Export: kcpsetup.ExportName, EndpointSlice: cfg.APIExportEndpointSlice,
+			// The guard reads the slice by name every few seconds.
+			GetSliceOnly: true,
 		})
 	} else {
 		log.Warn().Msg("no --guard-kcp-secret: the delivery guard needs another kcp kubeconfig to read Subscriptions")

@@ -44,16 +44,25 @@ func runGuard(_ *cobra.Command, _ []string) { // coverage-ignore
 	ctx, _, shutdown := pmcontext.StartContext(log, cfg, defaultCfg.ShutdownTimeout)
 	defer shutdown()
 
-	keys, err := signing.NewKeyRing(cfg.SigningKeys)
+	keys, problems, err := signing.NewKeyRing(cfg.SigningKeys)
 	if err != nil {
 		log.Fatal().Err(err).Msg("unable to load the signing keys")
 	}
+	if problems != nil {
+		guard.KeysBroken()
+		log.Error().Err(problems).Msg("some signing keys can't be read; keeping the valid ones")
+	}
 	// Nothing restarts the guard when the Secret changes, so it reads the
 	// keys again. A key it doesn't have yet gets 503 meanwhile.
+	guard.KeysLoaded(keys.Keys().IDs())
 	go keys.Watch(ctx, 15*time.Second,
-		func(k signing.Keys) { log.Info().Strs("keys", k.IDs()).Msg("signing keys changed") },
+		func(k signing.Keys) {
+			guard.KeysLoaded(k.IDs())
+			log.Info().Strs("keys", k.IDs()).Msg("signing keys changed")
+		},
 		func(err error) {
-			log.Error().Err(err).Msg("unable to read the signing keys again, keeping the old ones")
+			guard.KeysBroken()
+			log.Error().Err(err).Msg("some signing keys can't be read; keeping the valid ones")
 		})
 	orgSinks, err := allowlist.ParseOrgHosts(cfg.OrgSinkHosts)
 	if err != nil {
@@ -78,9 +87,10 @@ func runGuard(_ *cobra.Command, _ []string) { // coverage-ignore
 		}
 		kcpCfg.Host = strings.TrimSuffix(kcpCfg.Host, "/")
 		rules.Config = kcpCfg
-		// A guard that watches only some shards would pass for ready.
+		// Start keeps the guard unready while it doesn't watch every
+		// shard; it fails only if it can't make a client at all.
 		if err := rules.Start(ctx); err != nil {
-			log.Fatal().Err(err).Msg("Subscription watch stopped")
+			log.Fatal().Err(err).Msg("unable to watch Subscriptions")
 		}
 	}()
 

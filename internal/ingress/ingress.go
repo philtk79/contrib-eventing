@@ -88,7 +88,11 @@ func (h *Handler) send(w http.ResponseWriter, r *http.Request, e *cloudevents.Ev
 		return
 	}
 	if h.Signer != nil {
-		h.Signer.Sign(e)
+		if err := h.Signer.Sign(e); err != nil {
+			h.Log.Error().Err(err).Msg("unable to sign: set signing.keyID to a key in the Secret")
+			http.Error(w, "unable to sign the event", http.StatusServiceUnavailable)
+			return
+		}
 	} else {
 		// Whatever a publisher put there must not reach the guard.
 		e.SetExtension(signing.Extension, nil)

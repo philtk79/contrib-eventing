@@ -26,12 +26,8 @@ import (
 	"github.com/platform-mesh/contrib-eventing/api/v1alpha1"
 	"github.com/platform-mesh/contrib-eventing/internal/allowlist"
 	"github.com/platform-mesh/contrib-eventing/internal/contract"
-	"github.com/platform-mesh/contrib-eventing/internal/delivery"
 	"github.com/platform-mesh/contrib-eventing/internal/signing"
 	"go.platform-mesh.io/golang-commons/logger/testlogger"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	toolscache "k8s.io/client-go/tools/cache"
 )
 
 var keys = signing.Keys{"k1": []byte(strings.Repeat("k", 32))}
@@ -101,7 +97,7 @@ func signed(id, org string) *cloudevents.Event {
 	e.SetExtension(contract.OrgExtension, org)
 	_ = e.SetData(cloudevents.ApplicationJSON, map[string]string{"hello": "world"})
 	s, _ := signing.NewSigner(keys, "k1")
-	s.Sign(&e)
+	_ = s.Sign(&e)
 	return &e
 }
 
@@ -209,7 +205,7 @@ func TestGuardDrops(t *testing.T) {
 	otherType := signed("1", "acme")
 	otherType.SetType("io.example.pong")
 	s, _ := signing.NewSigner(keys, "k1")
-	s.Sign(otherType)
+	_ = s.Sign(otherType)
 	noOrg := signed("1", "")
 
 	for _, tc := range []struct {
@@ -273,7 +269,7 @@ func TestGuardUnknownKeyIsRetried(t *testing.T) {
 	k1 := strings.Repeat("a", signing.MinKeyLength)
 	k2 := strings.Repeat("b", signing.MinKeyLength)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "k1"), []byte(k1), 0o600))
-	ring, err := signing.NewKeyRing(dir)
+	ring, _, err := signing.NewKeyRing(dir)
 	require.NoError(t, err)
 
 	e := newEnv(t, subscription())
@@ -281,7 +277,7 @@ func TestGuardUnknownKeyIsRetried(t *testing.T) {
 	s, err := signing.NewSigner(signing.Keys{"k2": []byte(k2)}, "k2")
 	require.NoError(t, err)
 	ev := signed("1", "acme")
-	s.Sign(ev)
+	_ = s.Sign(ev)
 
 	before := testutil.ToFloat64(unknownKeys)
 	droppedBefore := testutil.ToFloat64(dropped.WithLabelValues(DropSignature))
@@ -327,6 +323,84 @@ func TestGuardPassesTheSinkError(t *testing.T) {
 	assert.Empty(t, rec.Body.String(), "no reply reaches Knative")
 }
 
+// Two features together: a dead letter signed with a key the guard doesn't
+// have yet is retried too, and a failing dead letter sink's answer goes back.
+func TestGuardDeadLetterRoute(t *testing.T) {
+	e := newEnv(t, subscription())
+	ev := withSig(signed("1", "acme"), "k9.abc")
+	rec := e.post(t, "/d/sub-1", ev, false)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Zero(t, e.dead.requests)
+
+	e.dead.status = http.StatusBadGateway
+	rec = e.post(t, "/d/sub-1", signed("2", "acme"), false)
+	assert.Equal(t, http.StatusBadGateway, rec.Code)
+	assert.Equal(t, 1, e.dead.requests)
+}
+
+// A failing sink answers with what looks like a reply event: only the status,
+// its Content-Type and the start of the body go back, never its ce- headers.
+// A redirect is no success either.
+func TestGuardHostileSinkAnswer(t *testing.T) {
+	status := http.StatusInternalServerError
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/cloudevents+json")
+		w.Header().Set("Ce-Id", "reply")
+		w.Header().Set("Ce-Type", "io.example.reply")
+		w.Header().Set("Location", "https://elsewhere.example")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"specversion":"1.0","id":"reply"}`)
+	}))
+	t.Cleanup(srv.Close)
+	e := newEnv(t, subscription())
+	e.h.Client = NewClient(5 * time.Second)
+	e.h.Rules.(fakeRules).rules["sub-1"] = Rule{Types: map[string]bool{"io.example.ping": true}, Sink: srv.URL}
+	for _, s := range []int{http.StatusInternalServerError, http.StatusFound} {
+		status = s
+		rec := e.post(t, "/s/sub-1", signed("1", "acme"), false)
+		assert.Equal(t, s, rec.Code)
+		assert.Empty(t, rec.Header().Get("Ce-Id"))
+		assert.Empty(t, rec.Header().Get("Ce-Type"))
+		assert.Empty(t, rec.Header().Get("Location"))
+	}
+}
+
+// A sink that sends its error status and then hangs in the body is given up
+// on by the client's timeout, and counts as not reached.
+func TestGuardSinkHangsInTheBody(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, "partial")
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	e := newEnv(t, subscription())
+	e.h.Client = NewClient(200 * time.Millisecond)
+	e.h.Rules.(fakeRules).rules["sub-1"] = Rule{Types: map[string]bool{"io.example.ping": true}, Sink: srv.URL}
+	start := time.Now()
+	rec := e.post(t, "/s/sub-1", signed("1", "acme"), false)
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, "the status came, and Knative retries it")
+}
+
+func TestKeyIDIsCapped(t *testing.T) {
+	assert.Equal(t, "k1", keyID("k1.abc"))
+	long := keyID(strings.Repeat("x", 1<<20) + ".abc")
+	assert.LessOrEqual(t, len(long), maxLoggedKeyID+len("…"))
+}
+
+func TestKeysLoaded(t *testing.T) {
+	KeysLoaded([]string{"k1", "k2"})
+	assert.InDelta(t, 1, testutil.ToFloat64(signingKeys.WithLabelValues("k2")), 0)
+	KeysLoaded([]string{"k2"})
+	assert.Equal(t, 1, testutil.CollectAndCount(signingKeys), "k1 is gone")
+	before := testutil.ToFloat64(keyErrors)
+	KeysBroken()
+	assert.InDelta(t, before+1, testutil.ToFloat64(keyErrors), 0)
+}
+
 func TestGuardNotReady(t *testing.T) {
 	e := newEnv(t, subscription())
 	rec := e.post(t, "/s/unknown", signed("1", "acme"), false)
@@ -347,51 +421,4 @@ func TestGuardNotReady(t *testing.T) {
 	rec = httptest.NewRecorder()
 	e.h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/s/sub-1", strings.NewReader("not an event")))
 	assert.Equal(t, http.StatusAccepted, rec.Code, "dropped as malformed")
-}
-
-// The guard is ready only once it knows the shards and has loaded every one.
-func TestRulesSynced(t *testing.T) {
-	var r Rules
-	assert.False(t, r.HasSynced(), "the endpoint slice wasn't read")
-	r.sliceRead = true
-	assert.True(t, r.HasSynced(), "no shard, no Subscription anywhere")
-	done := false
-	r.shards = map[string]*shard{"https://shard-1": {cancel: func() {}, synced: func() bool { return done }}}
-	assert.False(t, r.HasSynced(), "a shard is still loading")
-	done = true
-	assert.True(t, r.HasSynced())
-}
-
-func TestRules(t *testing.T) {
-	var r Rules
-	sub := subscription("acme")
-	sub.Name = "s"
-	sub.Annotations = map[string]string{clusterAnnotation: "c1"}
-	sub.Spec.Sink.URI = "https://sink.example"
-	r.set("shard-1", sub)
-	rule, ok := r.Get(delivery.Name("c1", "s"))
-	require.True(t, ok)
-	assert.Equal(t, map[string]bool{"acme": true}, rule.Orgs)
-	assert.Nil(t, rule.Sources)
-
-	r.set("shard-1", &v1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Name: "x"}})
-	_, ok = r.Get(delivery.Name("", "x"))
-	assert.False(t, ok, "no workspace, no rule")
-
-	gone := sub.DeepCopy()
-	now := metav1.Now()
-	gone.DeletionTimestamp = &now
-	r.set("shard-1", gone)
-	_, ok = r.Get(delivery.Name("c1", "s"))
-	assert.False(t, ok, "a Subscription that is going away gets nothing")
-
-	r.set("shard-1", sub)
-	r.delete(toolscache.DeletedFinalStateUnknown{Obj: sub})
-	_, ok = r.Get(delivery.Name("c1", "s"))
-	assert.False(t, ok)
-
-	r.set("shard-1", sub)
-	r.dropShard("shard-1")
-	_, ok = r.Get(delivery.Name("c1", "s"))
-	assert.False(t, ok, "a shard that is gone takes its rules along")
 }

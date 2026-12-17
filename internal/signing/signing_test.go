@@ -40,7 +40,7 @@ func TestSignAndVerify(t *testing.T) {
 	require.NoError(t, err)
 	e := event()
 	e.SetExtension(Extension, "forged.by-the-publisher")
-	s.Sign(e)
+	_ = s.Sign(e)
 	sig, _ := e.Extensions()[Extension].(string)
 	assert.True(t, strings.HasPrefix(sig, "k1."), "the publisher's value is replaced")
 	require.NoError(t, keys.Verify(sig, LabelsOf(e)))
@@ -90,16 +90,16 @@ func TestLoadKeys(t *testing.T) {
 // keeps the old keys while the directory is broken.
 func TestKeyRing(t *testing.T) {
 	dir := t.TempDir()
-	_, err := NewKeyRing(dir)
+	_, _, err := NewKeyRing(dir)
 	require.Error(t, err, "no keys")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "k1"), k1, 0o600))
-	ring, err := NewKeyRing(dir)
+	ring, _, err := NewKeyRing(dir)
 	require.NoError(t, err)
 
 	s, err := NewSigner(Keys{"k2": k2}, "k2")
 	require.NoError(t, err)
 	e := event()
-	s.Sign(e)
+	_ = s.Sign(e)
 	sig, _ := e.Extensions()[Extension].(string)
 	require.ErrorIs(t, ring.Verify(sig, LabelsOf(e)), ErrUnknownKey)
 
@@ -129,5 +129,57 @@ func TestKeyRing(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "k3"), []byte("short"), 0o600))
 	_, err = ring.Reload()
 	require.Error(t, err)
-	assert.Equal(t, []string{"k1", "k2"}, ring.Keys().IDs(), "the old keys stay")
+	assert.Equal(t, []string{"k1", "k2"}, ring.Keys().IDs(), "the valid keys stay")
+
+	// A key removed together with a broken file being added is removed: a
+	// broken file can't keep a revoked key alive.
+	require.NoError(t, os.Remove(filepath.Join(dir, "k1")))
+	changed, err = ring.Reload()
+	require.Error(t, err, "k3 is still broken")
+	assert.True(t, changed)
+	assert.Equal(t, []string{"k2"}, ring.Keys().IDs())
+
+	// Nothing valid left: keep what there is.
+	require.NoError(t, os.Remove(filepath.Join(dir, "k2")))
+	changed, err = ring.Reload()
+	require.Error(t, err)
+	assert.False(t, changed)
+	assert.Equal(t, []string{"k2"}, ring.Keys().IDs())
+}
+
+// The ingress signs with the key as the ring has it now, and refuses to sign
+// once the key is gone: the guards don't accept it any more either.
+func TestRingSigner(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "k1"), k1, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "k2"), []byte("short"), 0o600))
+	ring, problems, err := NewKeyRing(dir)
+	require.NoError(t, err, "a broken file next to a valid key doesn't stop a start")
+	require.Error(t, problems)
+	require.NoError(t, os.Remove(filepath.Join(dir, "k2")))
+	_, err = NewRingSigner(ring, "k9")
+	require.Error(t, err)
+	s, err := NewRingSigner(ring, "k1")
+	require.NoError(t, err)
+
+	verify := func(k []byte) error {
+		e := event()
+		if err := s.Sign(e); err != nil {
+			return err
+		}
+		sig, _ := e.Extensions()[Extension].(string)
+		return Keys{"k1": k}.Verify(sig, LabelsOf(e))
+	}
+	require.NoError(t, verify(k1))
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "k1"), k2, 0o600))
+	_, err = ring.Reload()
+	require.NoError(t, err)
+	require.NoError(t, verify(k2), "the new content, without a restart")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "k3"), k1, 0o600))
+	require.NoError(t, os.Remove(filepath.Join(dir, "k1")))
+	_, err = ring.Reload()
+	require.NoError(t, err)
+	require.ErrorIs(t, verify(k2), ErrNoSigningKey, "k1 gone: no event goes out with a key the guards dropped")
 }

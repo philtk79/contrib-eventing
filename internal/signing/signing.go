@@ -44,33 +44,51 @@ type Keys map[string][]byte
 
 // LoadKeys reads every file in dir as a key named like the file, the way a
 // mounted Secret looks. Hidden files (the Secret's ..data links) are skipped.
+// Any file that isn't a valid key is an error.
 func LoadKeys(dir string) (Keys, error) {
-	entries, err := os.ReadDir(dir)
+	keys, bad, err := readKeys(dir)
 	if err != nil {
 		return nil, err
 	}
+	if len(bad) > 0 {
+		return nil, errors.Join(bad...)
+	}
+	return keys, nil
+}
+
+// readKeys returns the valid keys of dir and why the other files aren't. It
+// fails only if dir can't be read or holds no valid key.
+func readKeys(dir string) (Keys, []error, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, err
+	}
 	keys := Keys{}
+	var bad []error
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".") || e.IsDir() {
 			continue
 		}
 		if strings.Contains(e.Name(), ".") {
-			return nil, fmt.Errorf("key id %s contains a dot", e.Name())
+			bad = append(bad, fmt.Errorf("key id %s contains a dot", e.Name()))
+			continue
 		}
 		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
-			return nil, err
+			bad = append(bad, err)
+			continue
 		}
 		k := []byte(strings.TrimSpace(string(b)))
 		if len(k) < MinKeyLength {
-			return nil, fmt.Errorf("key %s is shorter than %d bytes", e.Name(), MinKeyLength)
+			bad = append(bad, fmt.Errorf("key %s is shorter than %d bytes", e.Name(), MinKeyLength))
+			continue
 		}
 		keys[e.Name()] = k
 	}
 	if len(keys) == 0 {
-		return nil, errors.New("no keys in " + dir)
+		return nil, bad, errors.Join(append([]error{errors.New("no valid keys in " + dir)}, bad...)...)
 	}
-	return keys, nil
+	return keys, bad, nil
 }
 
 // Labels are the attributes the signature covers.
@@ -97,21 +115,42 @@ func mac(key []byte, l Labels) string {
 
 // Signer signs with one of its keys.
 type Signer struct {
-	keys  Keys
+	keys  func() Keys
 	keyID string
 }
 
 // NewSigner checks that keyID is one of keys.
 func NewSigner(keys Keys, keyID string) (*Signer, error) {
-	if _, ok := keys[keyID]; !ok {
+	return newSigner(func() Keys { return keys }, keyID)
+}
+
+// NewRingSigner signs with keyID as the ring has it now, so the ingress and
+// the guard both follow the Secret without a restart.
+func NewRingSigner(ring *KeyRing, keyID string) (*Signer, error) {
+	return newSigner(ring.Keys, keyID)
+}
+
+func newSigner(keys func() Keys, keyID string) (*Signer, error) {
+	if _, ok := keys()[keyID]; !ok {
 		return nil, fmt.Errorf("no signing key %q", keyID)
 	}
 	return &Signer{keys: keys, keyID: keyID}, nil
 }
 
+// ErrNoSigningKey is returned by Sign when its key is gone from the ring. The
+// guards no longer accept it either, so the event must not go out: the
+// sender gets an error and can try again, rather than the event being lost
+// behind the broker.
+var ErrNoSigningKey = errors.New("the signing key is gone from the Secret")
+
 // Sign sets the signature extension, replacing any there was.
-func (s *Signer) Sign(e *cloudevents.Event) {
-	e.SetExtension(Extension, s.keyID+"."+mac(s.keys[s.keyID], LabelsOf(e)))
+func (s *Signer) Sign(e *cloudevents.Event) error {
+	key, ok := s.keys()[s.keyID]
+	if !ok {
+		return ErrNoSigningKey
+	}
+	e.SetExtension(Extension, s.keyID+"."+mac(key, LabelsOf(e)))
+	return nil
 }
 
 var (
@@ -153,15 +192,17 @@ type KeyRing struct {
 	keys atomic.Pointer[Keys]
 }
 
-// NewKeyRing loads the keys of dir.
-func NewKeyRing(dir string) (*KeyRing, error) {
-	k, err := LoadKeys(dir)
+// NewKeyRing loads the valid keys of dir. It fails only if there is none;
+// broken files next to them are returned as problems, as Reload does, so a
+// pod that restarts while a file is broken still starts.
+func NewKeyRing(dir string) (ring *KeyRing, problems, err error) {
+	k, bad, err := readKeys(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	r := &KeyRing{dir: dir}
 	r.keys.Store(&k)
-	return r, nil
+	return r, errors.Join(bad...), nil
 }
 
 // Keys returns the keys loaded last.
@@ -170,22 +211,25 @@ func (r *KeyRing) Keys() Keys { return *r.keys.Load() }
 // Verify checks a signature with the keys loaded last.
 func (r *KeyRing) Verify(sig string, l Labels) error { return r.Keys().Verify(sig, l) }
 
-// Reload reads the directory again. If it can't, or finds no valid keys, it
-// keeps the keys it has: a half-written Secret must not lock everything out.
+// Reload reads the directory again. It takes the valid keys and reports the
+// files that aren't, so a broken file next to them can't keep a removed key
+// alive. If the directory can't be read or holds no valid key, it keeps the
+// keys it has: a broken Secret must not lock everything out.
 func (r *KeyRing) Reload() (changed bool, err error) {
-	k, err := LoadKeys(r.dir)
+	k, bad, err := readKeys(r.dir)
 	if err != nil {
 		return false, err
 	}
-	if k.equal(r.Keys()) {
-		return false, nil
+	if !k.equal(r.Keys()) {
+		r.keys.Store(&k)
+		changed = true
 	}
-	r.keys.Store(&k)
-	return true, nil
+	return changed, errors.Join(bad...)
 }
 
 // Watch reloads every interval until ctx is done, and tells onChange the new
-// keys and onError what went wrong.
+// keys and onError what went wrong; both, if some keys changed and a file is
+// broken.
 func (r *KeyRing) Watch(ctx context.Context, every time.Duration, onChange func(Keys), onError func(error)) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -196,10 +240,10 @@ func (r *KeyRing) Watch(ctx context.Context, every time.Duration, onChange func(
 		case <-t.C:
 		}
 		changed, err := r.Reload()
-		switch {
-		case err != nil:
+		if err != nil {
 			onError(err)
-		case changed:
+		}
+		if changed {
 			onChange(r.Keys())
 		}
 	}

@@ -89,13 +89,28 @@ func runIngress(_ *cobra.Command, _ []string) { // coverage-ignore
 		},
 	}
 	if cfg.SigningKeys != "" {
-		keys, err := signing.LoadKeys(cfg.SigningKeys)
+		keys, problems, err := signing.NewKeyRing(cfg.SigningKeys)
 		if err != nil {
 			log.Fatal().Err(err).Msg("unable to load the signing keys")
 		}
-		if h.Signer, err = signing.NewSigner(keys, cfg.SigningKeyID); err != nil {
+		if problems != nil {
+			log.Error().Err(problems).Msg("some signing keys can't be read")
+		}
+		if h.Signer, err = signing.NewRingSigner(keys, cfg.SigningKeyID); err != nil {
 			log.Fatal().Err(err).Msg("unable to sign events")
 		}
+		// The guard reads the Secret again too, so both follow it. A key
+		// must still never change in place: the two pods see the change a
+		// minute or so apart, and the guard drops what doesn't verify.
+		go keys.Watch(ctx, 15*time.Second,
+			func(k signing.Keys) {
+				if _, ok := k[cfg.SigningKeyID]; !ok {
+					log.Error().Strs("keys", k.IDs()).Msg("the signing key is gone from the Secret: events are refused until signing.keyID names a key in it")
+					return
+				}
+				log.Info().Strs("keys", k.IDs()).Msg("signing keys changed")
+			},
+			func(err error) { log.Error().Err(err).Msg("some signing keys can't be read") })
 	} else {
 		log.Warn().Msg("no --signing-keys: events go out unsigned, and the delivery guard drops them")
 	}

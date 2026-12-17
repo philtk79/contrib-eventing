@@ -78,6 +78,9 @@ type Identity struct {
 	// Export is the export the component reads through, EndpointSlice its
 	// APIExportEndpointSlice.
 	Export, EndpointSlice string
+	// GetSliceOnly is set for a component that only gets its endpoint
+	// slice by name and never lists or watches it.
+	GetSliceOnly bool
 	// ExtraRules are rights in eventing's workspace on top of reading the
 	// export.
 	ExtraRules []rbacv1.PolicyRule
@@ -93,27 +96,29 @@ type Identity struct {
 // virtual workspace of the export, read through it, and ExtraRules. Nothing
 // else, not even read anything else in the workspace.
 func (i *Identity) Rules() []rbacv1.PolicyRule {
-	return append([]rbacv1.PolicyRule{
-		{
-			APIGroups:     []string{"apis.kcp.io"},
-			Resources:     []string{"apiexportendpointslices"},
-			ResourceNames: []string{i.EndpointSlice},
-			Verbs:         []string{"get"},
-		},
-		{
-			// The apiexport provider watches the slice; list and watch can't
-			// be limited by name without a field selector.
+	rules := []rbacv1.PolicyRule{{
+		APIGroups:     []string{"apis.kcp.io"},
+		Resources:     []string{"apiexportendpointslices"},
+		ResourceNames: []string{i.EndpointSlice},
+		Verbs:         []string{"get"},
+	}}
+	if !i.GetSliceOnly {
+		// The apiexport provider watches the slice; list and watch can't be
+		// limited by name without a field selector, so they reach every
+		// endpoint slice in the workspace.
+		rules = append(rules, rbacv1.PolicyRule{
 			APIGroups: []string{"apis.kcp.io"},
 			Resources: []string{"apiexportendpointslices"},
 			Verbs:     []string{"list", "watch"},
-		},
-		{
-			APIGroups:     []string{"apis.kcp.io"},
-			Resources:     []string{"apiexports/content"},
-			ResourceNames: []string{i.Export},
-			Verbs:         []string{"get", "list", "watch"},
-		},
-	}, i.ExtraRules...)
+		})
+	}
+	rules = append(rules, rbacv1.PolicyRule{
+		APIGroups:     []string{"apis.kcp.io"},
+		Resources:     []string{"apiexports/content"},
+		ResourceNames: []string{i.Export},
+		Verbs:         []string{"get", "list", "watch"},
+	})
+	return append(rules, i.ExtraRules...)
 }
 
 // IngressClaimRules let the ingress read who owns which event type.

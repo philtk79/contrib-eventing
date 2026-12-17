@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	cehttp "github.com/cloudevents/sdk-go/v2/protocol/http"
@@ -81,11 +82,30 @@ var (
 		Name: "eventing_guard_unknown_key_total",
 		Help: "Events signed with a key the guard doesn't have, answered with 503 so Knative retries. Expected only for a minute or two during a key rotation.",
 	})
+	signingKeys = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "eventing_guard_signing_key",
+		Help: "1 for each signing key the guard has. During a rotation, the ingress may sign with a new key only once every guard has it.",
+	}, []string{"key"})
+	keyErrors = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "eventing_guard_signing_key_errors_total",
+		Help: "Reads of the signing keys that found a file that isn't a valid key, or no valid key at all. The guard keeps the valid keys.",
+	})
 )
 
 func init() {
-	ctrlmetrics.Registry.MustRegister(forwarded, dropped, sinkErrors, unknownKeys)
+	ctrlmetrics.Registry.MustRegister(forwarded, dropped, sinkErrors, unknownKeys, signingKeys, keyErrors)
 }
+
+// KeysLoaded reports the keys the guard has now.
+func KeysLoaded(ids []string) {
+	signingKeys.Reset()
+	for _, id := range ids {
+		signingKeys.WithLabelValues(id).Set(1)
+	}
+}
+
+// KeysBroken counts a read of the keys that found a broken file.
+func KeysBroken() { keyErrors.Inc() }
 
 // NewClient is the client the guard sends with. It doesn't follow redirects:
 // the allowlist covers the sink's own host, and a redirect elsewhere goes back
@@ -138,7 +158,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		// Usually a Subscription the guard hasn't seen yet. If it is gone,
 		// the controller deletes its Trigger soon.
-		h.Log.Info().Str("delivery", name).Msg("no Subscription for this delivery")
+		h.Log.Info().Str("delivery", clip(name)).Msg("no Subscription for this delivery")
 		http.Error(w, "unknown subscription", http.StatusServiceUnavailable)
 		return
 	}
@@ -165,7 +185,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "":
 	case unknownKey:
 		unknownKeys.Inc()
-		h.Log.Info().Str("delivery", name).Str("id", labels.ID).Str("key", keyID(sig)).Msg("signed with a key the guard doesn't have yet")
+		h.Log.Info().Str("delivery", clip(name)).Str("id", clip(labels.ID)).Str("key", keyID(sig)).Msg("signed with a key the guard doesn't have yet")
 		http.Error(w, "unknown signing key", http.StatusServiceUnavailable)
 		return
 	default:
@@ -180,7 +200,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	answer, err := h.send(r.Context(), target, header, body, e)
 	if err != nil {
 		sinkErrors.Inc()
-		h.Log.Info().Err(err).Str("delivery", name).Str("id", labels.ID).Msg("sink not reached")
+		h.Log.Info().Err(err).Str("delivery", clip(name)).Str("id", clip(labels.ID)).Msg("sink not reached")
 		http.Error(w, "sink not reached", http.StatusBadGateway)
 		return
 	}
@@ -231,7 +251,7 @@ func (h *Handler) check(rule Rule, l signing.Labels, sig, target string) string 
 
 func (h *Handler) drop(w http.ResponseWriter, reason, name string, l signing.Labels) {
 	dropped.WithLabelValues(reason).Inc()
-	h.Log.Warn().Str("reason", reason).Str("delivery", name).Str("id", l.ID).Str("org", l.Org).Str("type", l.Type).Str("source", l.Source).Msg("dropped event")
+	h.Log.Warn().Str("reason", reason).Str("delivery", clip(name)).Str("id", clip(l.ID)).Str("org", clip(l.Org)).Str("type", clip(l.Type)).Str("source", clip(l.Source)).Msg("dropped event")
 	// Accepted, so Knative doesn't retry an event that will never pass.
 	w.WriteHeader(http.StatusAccepted)
 }
@@ -258,10 +278,32 @@ var hopByHop = map[string]bool{
 	http.CanonicalHeaderKey(signatureHeader): true,
 }
 
+const (
+	// maxLoggedKeyID and maxLogged are as many bytes of a field as go into
+	// the log: the fields come from whoever sent the event.
+	maxLoggedKeyID = 32
+	maxLogged      = 256
+)
+
 // keyID is the key part of a signature, for the log.
 func keyID(sig string) string {
 	id, _, _ := strings.Cut(sig, ".")
-	return id
+	return clipTo(id, maxLoggedKeyID)
+}
+
+// clip shortens a field from the event for the log.
+func clip(s string) string { return clipTo(s, maxLogged) }
+
+// clipTo cuts s to at most n bytes, not inside a UTF-8 character, and marks
+// the cut.
+func clipTo(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
 }
 
 // sinkAnswer is what the guard passes back of the sink's answer.
