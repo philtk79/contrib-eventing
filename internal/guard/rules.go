@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -129,9 +130,23 @@ type readSliceFunc func(ctx context.Context) ([]string, error)
 type shardWatch struct {
 	// synced reports whether it has loaded what exists.
 	synced func() bool
-	// check asks the shard for its Subscriptions, to tell that it answers.
-	check func(ctx context.Context) error
+	// list asks the shard for all its Subscriptions, by delivery name with
+	// their resourceVersion. It tells that the shard answers, and lets the
+	// guard compare the list with what the watch delivered.
+	list func(ctx context.Context) (map[string]string, error)
 }
+
+const (
+	// listPage is the page size of a shard's list, and listPages the most
+	// pages one list reads: at most 10,000 Subscriptions per shard.
+	listPage  = 500
+	listPages = 20
+	// listQPS and listBurst limit the requests of a shard's lists. A whole
+	// list fits in the burst, so it isn't held up past its timeout; the
+	// defaults of client-go (5 per second, burst 10) would be.
+	listQPS   = 20
+	listBurst = 2 * listPages
+)
 
 // startShardFunc starts the watch of the Subscriptions on one shard. It runs
 // until ctx is done and sends what it sees to h.
@@ -145,7 +160,8 @@ type startShardFunc func(ctx context.Context, url string, h toolscache.ResourceE
 // endpoint slice names, at least one, and each of those has loaded its
 // Subscriptions and answered a check within the grace period. Otherwise the
 // guard answers 503 for every event: a guard that knows only some
-// Subscriptions, or old ones, must not pass for ready.
+// Subscriptions, or old ones, must not pass for ready. A watch that falls
+// behind what its shard lists is started again.
 type Rules struct {
 	// Config points at eventing's workspace, EndpointSlice is the eventing
 	// export's APIExportEndpointSlice.
@@ -206,6 +222,71 @@ type shard struct {
 	answered time.Time
 	// missingSince is when the endpoint slice stopped naming the shard.
 	missingSince time.Time
+	// seen has the resourceVersion of every Subscription the watch
+	// delivered and still has, by delivery name.
+	seen map[string]string
+	// news counts what the watch delivered that changed seen: a resync of
+	// what it has doesn't count.
+	news uint64
+	// last is the previous list to compare with. Nil until the watch has
+	// synced.
+	last *listed
+}
+
+// listed is one list of a shard, compared with its watch.
+type listed struct {
+	list  map[string]string
+	drift map[string]bool
+	at    time.Time
+	// news is shard.news when the list was compared.
+	news uint64
+}
+
+// drift returns the names on which a list and the watch disagree.
+func drift(list, seen map[string]string) map[string]bool {
+	d := map[string]bool{}
+	for name, rv := range list {
+		if got, ok := seen[name]; !ok || got != rv {
+			d[name] = true
+		}
+	}
+	for name := range seen {
+		if _, ok := list[name]; !ok {
+			d[name] = true
+		}
+	}
+	return d
+}
+
+// behind compares a list with what the watch delivered (seen, news) and with
+// the previous list. It reports the watch stuck if, since the previous list
+// at least minAge ago, the watch delivered nothing new while some
+// Subscription that didn't change between the two lists still differs from
+// it. One difference is normal: the watch may be a moment behind the list. A
+// watch that keeps delivering is alive, if slow, and isn't restarted, which
+// would only add load. resourceVersions are only compared for equality, as
+// kcp doesn't promise an order. It returns the list to compare the next one
+// with.
+func behind(last *listed, list, seen map[string]string, news uint64, at time.Time, minAge time.Duration) (string, bool, *listed) {
+	if last != nil && at.Sub(last.at) < minAge {
+		// Too soon to tell; the previous list stays the one to compare with.
+		return "", false, last
+	}
+	now := &listed{list: list, drift: drift(list, seen), at: at, news: news}
+	if last == nil || news != last.news {
+		return "", false, now
+	}
+	for name := range now.drift {
+		if !last.drift[name] {
+			continue
+		}
+		rv, ok := list[name]
+		before, okBefore := last.list[name]
+		if ok == okBefore && rv == before {
+			return name, true, now
+		}
+	}
+	return "", false, now
 }
 
 // Start watches the Subscriptions on every shard the eventing export's
@@ -251,6 +332,7 @@ func startShard(ctx context.Context, base *rest.Config, url string, scheme *runt
 	all := rest.CopyConfig(cfg)
 	all.Host = strings.TrimSuffix(url, "/") + "/clusters/*"
 	all.Timeout = timeout
+	all.QPS, all.Burst = listQPS, listBurst
 	hc, err := rest.HTTPClientFor(all)
 	if err != nil {
 		return shardWatch{}, err
@@ -282,10 +364,33 @@ func startShard(ctx context.Context, base *rest.Config, url string, scheme *runt
 	}()
 	return shardWatch{
 		synced: reg.HasSynced,
-		check: func(ctx context.Context) error {
-			return checker.List(ctx, &v1alpha1.SubscriptionList{}, ctrlruntimeclient.Limit(1))
+		list: func(ctx context.Context) (map[string]string, error) {
+			return listShard(ctx, checker)
 		},
 	}, nil
+}
+
+// listShard lists every Subscription on a shard, page by page, up to
+// listPages pages.
+func listShard(ctx context.Context, c ctrlruntimeclient.Reader) (map[string]string, error) {
+	out := map[string]string{}
+	opts := []ctrlruntimeclient.ListOption{ctrlruntimeclient.Limit(listPage)}
+	for range listPages {
+		l := &v1alpha1.SubscriptionList{}
+		if err := c.List(ctx, l, opts...); err != nil {
+			return nil, err
+		}
+		for i := range l.Items {
+			if name, sub, ok := nameOf(&l.Items[i]); ok {
+				out[name] = sub.ResourceVersion
+			}
+		}
+		if l.Continue == "" {
+			return out, nil
+		}
+		opts = []ctrlruntimeclient.ListOption{ctrlruntimeclient.Limit(listPage), ctrlruntimeclient.Continue(l.Continue)}
+	}
+	return nil, fmt.Errorf("more than %d Subscriptions on the shard", listPage*listPages)
 }
 
 func (r *Rules) every() time.Duration   { return orDefault(r.Every, defaultEvery) }
@@ -325,37 +430,78 @@ func (r *Rules) run(ctx context.Context) {
 	}
 }
 
-// checkShards asks every watched shard for its Subscriptions, all at once,
+// checkShards lists the Subscriptions of every watched shard, all at once,
 // and notes which answered. A shard that refuses, throttles or hangs fails
-// the check; its watch would only retry quietly.
+// the check; its watch would only retry quietly. A watch that stays behind
+// the list, as a watch that is stuck while the shard still answers, is
+// stopped; the next syncShards starts it again, and the guard is unready
+// until the new watch has loaded.
 func (r *Rules) checkShards(ctx context.Context) {
 	r.mu.RLock()
 	var shards []*shard
 	for _, s := range r.shards {
-		if s.watch.check != nil {
+		if s.watch.list != nil {
 			shards = append(shards, s)
 		}
 	}
 	r.mu.RUnlock()
 	errs := make([]error, len(shards))
+	stuckOn := make([]string, len(shards))
 	var wg sync.WaitGroup
 	for i, s := range shards {
 		wg.Go(func() {
 			checkCtx, cancel := context.WithTimeout(ctx, r.timeout())
 			defer cancel()
-			if errs[i] = s.watch.check(checkCtx); errs[i] != nil {
+			list, err := s.watch.list(checkCtx)
+			if errs[i] = err; err != nil {
 				return
 			}
 			now := r.clock()
+			// Compare outside the write lock, so events aren't held up.
+			r.mu.RLock()
+			synced := r.current(s) && s.watch.synced()
+			seen, news, last := maps.Clone(s.seen), s.news, s.last
+			r.mu.RUnlock()
+			var (
+				name  string
+				stuck bool
+				next  *listed
+			)
+			if synced {
+				// Half an interval, so a slow list doesn't skip a tick.
+				name, stuck, next = behind(last, list, seen, news, now, r.every()/2)
+			}
 			r.mu.Lock()
+			defer r.mu.Unlock()
+			if !r.current(s) {
+				return
+			}
 			s.answered = now
-			r.mu.Unlock()
+			switch {
+			case !synced:
+				// Still loading: the watch is behind by design.
+				s.last = nil
+			case s.news != news:
+				// It delivered meanwhile; compare again next time.
+			case stuck:
+				stuckOn[i] = name
+				r.removeShard(s)
+				// The slice still names the shard, which isn't watched now.
+				r.sliceRead = false
+				watchRestarts.Inc()
+			default:
+				s.last = next
+			}
 		})
 	}
 	wg.Wait()
 	for i, err := range errs {
 		if err != nil {
 			r.Log.Info().Err(err).Str("url", shards[i].url).Msg("shard didn't answer")
+		}
+		if stuckOn[i] != "" {
+			r.Log.Info().Str("url", shards[i].url).Str("delivery", clip(stuckOn[i])).
+				Msg("the watch fell behind the shard's list; starting it again")
 		}
 	}
 }
@@ -609,6 +755,13 @@ func (r *Rules) set(s *shard, obj any) {
 	if !r.current(s) {
 		return
 	}
+	if s.seen == nil {
+		s.seen = map[string]string{}
+	}
+	if rv, ok := s.seen[name]; !ok || rv != sub.ResourceVersion {
+		s.seen[name] = sub.ResourceVersion
+		s.news++
+	}
 	if !sub.DeletionTimestamp.IsZero() {
 		// Going away: nothing more is delivered for it, also not by a stale
 		// copy on another shard.
@@ -641,6 +794,10 @@ func (r *Rules) delete(s *shard, obj any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.current(s) {
+		if _, ok := s.seen[name]; ok {
+			delete(s.seen, name)
+			s.news++
+		}
 		r.forget(s, name)
 	}
 }

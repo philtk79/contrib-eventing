@@ -57,7 +57,9 @@ const (
 	unknownKey = "unknown_key"
 	maxBody    = 1 << 20
 	// maxErrorBody is how much of a failed sink's answer goes back to
-	// Knative, which puts it in the dead letter's knativeerrordata.
+	// Knative, which puts it in the dead letter's knativeerrordata. Knative
+	// v1.23 reads a failed answer whole before it cuts it, so this cap is
+	// what protects the broker filter and the channel dispatcher.
 	maxErrorBody       = 1 << 10
 	signatureHeader    = "Ce-" + signing.Extension
 	structuredMIMEType = "application/cloudevents+json"
@@ -90,10 +92,14 @@ var (
 		Name: "eventing_guard_signing_key_errors_total",
 		Help: "Reads of the signing keys that found a file that isn't a valid key, or no valid key at all. The guard keeps the valid keys.",
 	})
+	watchRestarts = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "eventing_guard_watch_restarts_total",
+		Help: "Watches of a shard's Subscriptions that the guard started again because they fell behind what the shard lists.",
+	})
 )
 
 func init() {
-	ctrlmetrics.Registry.MustRegister(forwarded, dropped, sinkErrors, unknownKeys, signingKeys, keyErrors)
+	ctrlmetrics.Registry.MustRegister(forwarded, dropped, sinkErrors, unknownKeys, signingKeys, keyErrors, watchRestarts)
 }
 
 // KeysLoaded reports the keys the guard has now.
